@@ -1,0 +1,11 @@
+import {z} from 'zod';
+import {structuredDocumentSchema,structuredDocumentBlockSchema,capturedDocumentSourceSchema,renderStructuredDocument,documentBlockText} from './integrations/family-vendor/documentSource';
+export {structuredDocumentSchema,structuredDocumentBlockSchema,capturedDocumentSourceSchema,renderStructuredDocument,documentBlockText,resolveDocumentReferences,MAX_STRUCTURED_DOCUMENT_BYTES} from './integrations/family-vendor/documentSource';
+export type {StructuredDocument,StructuredDocumentBlock,CapturedDocumentSource} from './integrations/family-vendor/documentSource';
+const blockId=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/);
+const hash=z.string().regex(/^[a-f0-9]{64}$/);
+export const strictDocumentEvidenceRequestSchema=z.object({workflowId:z.uuid(),proposalId:z.uuid(),artifactId:z.uuid(),artifactHash:hash,blockId}).strict();
+export type StrictDocumentEvidenceRequest=z.infer<typeof strictDocumentEvidenceRequestSchema>;
+export const strictDocumentEvidenceSchema=z.object({...strictDocumentEvidenceRequestSchema.shape,artifactRevision:z.number().int().positive(),document:structuredDocumentSchema,renderedText:z.string().max(12000),selectedBlock:structuredDocumentBlockSchema,selectedBlockText:z.string().max(12000),source:capturedDocumentSourceSchema,previousArtifactHash:hash.nullable(),acceptedTrunkRevisionId:z.uuid().nullable(),verification:z.literal('unverified')}).strict().superRefine((v,ctx)=>{if(v.renderedText!==renderStructuredDocument(v.document)||JSON.stringify(v.selectedBlock)!==JSON.stringify(v.document.blocks.find(b=>b.id===v.blockId))||v.selectedBlockText!==documentBlockText(v.document,v.blockId))ctx.addIssue({code:'custom',message:'Evidence locator/body mismatch'});});
+export const strictDocumentEvidenceResponseSchema=strictDocumentEvidenceSchema;
+export type StrictDocumentEvidence=z.infer<typeof strictDocumentEvidenceSchema>;

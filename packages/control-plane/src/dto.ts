@@ -1,5 +1,8 @@
 import type { ActorContext } from '@ai-super-canvas/core';
 import type { StoredRunStatus } from '@ai-super-canvas/db';
+import type { FamilyRequestAuthority } from '@ai-super-canvas/ai';
+
+export type { FamilyRequestAuthority } from '@ai-super-canvas/ai';
 
 export interface BootstrapLocalAlphaInput {
   commandId: string;
@@ -31,16 +34,25 @@ export interface CreatedSessionDto {
 }
 
 export interface StartSessionRunInput {
+  previousRunId?:string;
   actor: ActorContext;
   commandId: string;
   idempotencyKey: string;
   sessionId: string;
   content: string;
+  family?: FamilyRequestAuthority;
 }
 
 export interface StartedRunDto {
   runId: string;
   status: StoredRunStatus;
+}
+
+export interface RetryFamilyRunInput {
+  actor: ActorContext;
+  runId: string;
+  confirmSameRequest: boolean;
+  family: FamilyRequestAuthority;
 }
 
 export interface GetRunEventsInput {
@@ -78,6 +90,14 @@ export type ReconciliationState =
       message: string;
     }
   | {
+      kind: 'family-result-uncertain';
+      message: string;
+    }
+  | {
+      kind: 'family-retry-available' | 'family-recovery-available';
+      message: string;
+    }
+  | {
       kind: 'runtime-unavailable';
       message: string;
     };
@@ -95,6 +115,11 @@ export interface SessionTranscriptDto {
   sessionId: string;
   status: string;
   messages: SessionMessageDto[];
+  gaps: Array<{
+    kind: 'family_result_unavailable';
+    runId: string;
+    createdAt: string;
+  }>;
   activeRun: null | {
     runId: string;
     status: StoredRunStatus;

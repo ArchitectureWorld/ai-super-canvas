@@ -12,4 +12,24 @@ export function requireDatabaseUrl(
 
 export * from './repositories/control-plane-repository';
 export * from './repositories/control-plane-run-types';
+export * from './repositories/run-lifecycle-types';
 export * from './repositories/postgres-control-plane-repository';
+export * from './repositories/process-source-repository';
+
+export * from './repositories/process-access-repository';
+
+// Reuse the existing DB dependency for isolated server integration composition.
+export { default as createProcessSql } from 'postgres';
+
+export * from "./repositories/workbench-repository";
+
+export * from './repositories/canvas-proposal-repository';
+export * from './repositories/canvas-event-repository';
+
+export * from './repositories/runtime-lifecycle-types';
+
+export * from './repositories/shared-project-repository';
+
+export * from './repositories/code-source-repository';
+
+export * from './repositories/document-import-repository';

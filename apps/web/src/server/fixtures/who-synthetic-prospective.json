@@ -1,0 +1,674 @@
+{
+  "scope": "two-domain synthetic fixture only",
+  "slices": [
+    {
+      "protocolVersion": 1,
+      "workflowId": "00000000-0000-4000-8000-000000000001",
+      "graphRevision": 0,
+      "sourceWatermarks": [
+        {
+          "sourceId": "canvas:session:00000000-0000-4000-8000-000000000001",
+          "sourceRevision": 2,
+          "contentHash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+        }
+      ],
+      "graphSlice": {
+        "schema_version": "graph-slice/0.1",
+        "slice_id": "canvas:workflow:00000000-0000-4000-8000-000000000001:revision:0",
+        "graph": "me_who",
+        "as_of_time": "2026-10-06T22:56:31.924396Z",
+        "root_ids": [],
+        "summary": "本人 · 当前私有项目",
+        "nodes": [],
+        "edges": [],
+        "evidence_handles": [],
+        "excluded": {
+          "superseded": [],
+          "unauthorized": []
+        },
+        "truncated": false
+      },
+      "candidates": [
+        {
+          "changeId": "change:01c7597be9bbe7b2172d0c6ede7b4c24",
+          "sourceId": "canvas:session:00000000-0000-4000-8000-000000000001",
+          "sourceRevision": 2,
+          "sourceHash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2",
+          "expectedPayloadHash": "17d7fe5731038bfca599d7abdbdffbd61ca60c551055e46297816d10ab6b5ac7",
+          "reviewStatus": "pending",
+          "payload": {
+            "schema_version": "graph-node/0.1",
+            "id": "who:collaboration-rule:c36a4ae8e0faff1dcfc94e8d",
+            "graph": "me_who",
+            "type": "CollaborationRule",
+            "label": "所有修改先人工确认",
+            "properties": {
+              "statement": "所有修改先人工确认",
+              "derivation_kind": "explicit_rule",
+              "extractor": "explicit-statements",
+              "extractor_version": "0.1.0",
+              "project_ids": [
+                "brain:project:00000000-0000-4000-8000-000000000001"
+              ],
+              "subject_root_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a"
+            },
+            "authority": "candidate",
+            "confirmation_status": "pending",
+            "status": "current",
+            "valid_from": "2026-10-02T00:00:00Z",
+            "valid_to": null,
+            "sensitivity": "personal_private",
+            "source_refs": [
+              {
+                "source_id": "source:conversation:12f465a6d3ad398afcc2c861",
+                "document_id": null,
+                "version_id": null,
+                "content_fragment_id": "fragment:conversation:db073662583a8ab129b99988",
+                "source_anchor": {
+                  "type": "conversation_message",
+                  "value": {
+                    "conversation_id": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000001:2",
+                    "message_id": "00000000-0000-4000-8000-000000000002",
+                    "role": "user",
+                    "workflow_id": "00000000-0000-4000-8000-000000000001",
+                    "session_id": "00000000-0000-4000-8000-000000000001",
+                    "source_id": "canvas:session:00000000-0000-4000-8000-000000000001",
+                    "source_revision": 2,
+                    "transcript_version": 2,
+                    "transcript_ordinal": 1,
+                    "message_hash": "7f1ea6b06bcd8a83c7f1287e11a0c7517629b273b1c8e0209df6d3b3225e82e0",
+                    "snapshot_hash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "changeId": "change:230fe0c708b1a36326154b6d5eea5fda",
+          "sourceId": "canvas:session:00000000-0000-4000-8000-000000000001",
+          "sourceRevision": 2,
+          "sourceHash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2",
+          "expectedPayloadHash": "9d28db0257479c3ddc2eedb276a940aade784bf713e435a29308839820f03246",
+          "reviewStatus": "pending",
+          "payload": {
+            "schema_version": "graph-node/0.1",
+            "id": "who:preference:410b73478d00b856a7c7d109",
+            "graph": "me_who",
+            "type": "Preference",
+            "label": "先给架构依据",
+            "properties": {
+              "statement": "先给架构依据",
+              "derivation_kind": "explicit_rule",
+              "extractor": "explicit-statements",
+              "extractor_version": "0.1.0",
+              "project_ids": [
+                "brain:project:00000000-0000-4000-8000-000000000001"
+              ],
+              "task_types": [
+                "technical_architecture",
+                "product_design"
+              ],
+              "subject_root_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a"
+            },
+            "authority": "candidate",
+            "confirmation_status": "pending",
+            "status": "current",
+            "valid_from": "2026-10-02T00:00:00Z",
+            "valid_to": null,
+            "sensitivity": "personal_private",
+            "source_refs": [
+              {
+                "source_id": "source:conversation:12f465a6d3ad398afcc2c861",
+                "document_id": null,
+                "version_id": null,
+                "content_fragment_id": "fragment:conversation:eaef448b658d86ffefb040d5",
+                "source_anchor": {
+                  "type": "conversation_message",
+                  "value": {
+                    "conversation_id": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000001:2",
+                    "message_id": "00000000-0000-4000-8000-000000000001",
+                    "role": "user",
+                    "workflow_id": "00000000-0000-4000-8000-000000000001",
+                    "session_id": "00000000-0000-4000-8000-000000000001",
+                    "source_id": "canvas:session:00000000-0000-4000-8000-000000000001",
+                    "source_revision": 2,
+                    "transcript_version": 2,
+                    "transcript_ordinal": 0,
+                    "message_hash": "c57d4769708f27a5c445c230c7a08410c9243dc0d94e3b6cf77c095fcf16c25f",
+                    "snapshot_hash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "changeId": "change:40c1b761c2f3435e2ef243d560f3d027",
+          "sourceId": "canvas:session:00000000-0000-4000-8000-000000000001",
+          "sourceRevision": 2,
+          "sourceHash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2",
+          "expectedPayloadHash": "cecf87eae45c46f4ba2dfba944cf87a6afa18d6a6d7cc731a6cba20f5cbcd085",
+          "reviewStatus": "pending",
+          "payload": {
+            "schema_version": "graph-edge/0.1",
+            "id": "edge:me_who:8dabf64400d6e6696f3339af",
+            "graph": "me_who",
+            "type": "HAS_COLLABORATION_RULE",
+            "from_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a",
+            "to_id": "who:collaboration-rule:c36a4ae8e0faff1dcfc94e8d",
+            "properties": {
+              "derivation_kind": "explicit_rule",
+              "extractor": "explicit-statements",
+              "extractor_version": "0.1.0",
+              "subject_root_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a"
+            },
+            "authority": "candidate",
+            "confirmation_status": "pending",
+            "confidence": 1.0,
+            "valid_from": "2026-10-02T00:00:00Z",
+            "valid_to": null,
+            "sensitivity": "personal_private",
+            "source_refs": [
+              {
+                "source_id": "source:conversation:12f465a6d3ad398afcc2c861",
+                "document_id": null,
+                "version_id": null,
+                "content_fragment_id": "fragment:conversation:db073662583a8ab129b99988",
+                "source_anchor": {
+                  "type": "conversation_message",
+                  "value": {
+                    "conversation_id": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000001:2",
+                    "message_id": "00000000-0000-4000-8000-000000000002",
+                    "role": "user",
+                    "workflow_id": "00000000-0000-4000-8000-000000000001",
+                    "session_id": "00000000-0000-4000-8000-000000000001",
+                    "source_id": "canvas:session:00000000-0000-4000-8000-000000000001",
+                    "source_revision": 2,
+                    "transcript_version": 2,
+                    "transcript_ordinal": 1,
+                    "message_hash": "7f1ea6b06bcd8a83c7f1287e11a0c7517629b273b1c8e0209df6d3b3225e82e0",
+                    "snapshot_hash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "changeId": "change:59fac35f759373c4da9f2b0139655932",
+          "sourceId": "canvas:session:00000000-0000-4000-8000-000000000001",
+          "sourceRevision": 2,
+          "sourceHash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2",
+          "expectedPayloadHash": "6e8d184b68d58481d652008b9c2f3183dd1a9991a7194758a876671cd9ecf635",
+          "reviewStatus": "pending",
+          "payload": {
+            "schema_version": "graph-edge/0.1",
+            "id": "edge:me_who:7107ea049ea679118711d178",
+            "graph": "me_who",
+            "type": "PREFERS",
+            "from_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a",
+            "to_id": "who:preference:410b73478d00b856a7c7d109",
+            "properties": {
+              "derivation_kind": "explicit_rule",
+              "extractor": "explicit-statements",
+              "extractor_version": "0.1.0",
+              "subject_root_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a"
+            },
+            "authority": "candidate",
+            "confirmation_status": "pending",
+            "confidence": 1.0,
+            "valid_from": "2026-10-02T00:00:00Z",
+            "valid_to": null,
+            "sensitivity": "personal_private",
+            "source_refs": [
+              {
+                "source_id": "source:conversation:12f465a6d3ad398afcc2c861",
+                "document_id": null,
+                "version_id": null,
+                "content_fragment_id": "fragment:conversation:eaef448b658d86ffefb040d5",
+                "source_anchor": {
+                  "type": "conversation_message",
+                  "value": {
+                    "conversation_id": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000001:2",
+                    "message_id": "00000000-0000-4000-8000-000000000001",
+                    "role": "user",
+                    "workflow_id": "00000000-0000-4000-8000-000000000001",
+                    "session_id": "00000000-0000-4000-8000-000000000001",
+                    "source_id": "canvas:session:00000000-0000-4000-8000-000000000001",
+                    "source_revision": 2,
+                    "transcript_version": 2,
+                    "transcript_ordinal": 0,
+                    "message_hash": "c57d4769708f27a5c445c230c7a08410c9243dc0d94e3b6cf77c095fcf16c25f",
+                    "snapshot_hash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "changeId": "change:canvas-family-user:f76d28b7a8930354f1f5173251defd5c1e75c9cd3fa3bb201e9e415bfa412cd6",
+          "sourceId": "canvas:session:00000000-0000-4000-8000-000000000001",
+          "sourceRevision": 2,
+          "sourceHash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2",
+          "expectedPayloadHash": "6e4d79f9dce4168c4794d74e6012b4d7c4fa4bc93af13bed22577292b3c8c50a",
+          "reviewStatus": "pending",
+          "payload": {
+            "schema_version": "graph-node/0.1",
+            "id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a",
+            "graph": "me_who",
+            "type": "User",
+            "label": "本人 · 当前项目",
+            "properties": {
+              "identity": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a",
+              "subject_root_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a",
+              "family_ref": "family:fixture",
+              "person_ref": "person:fixture",
+              "project_id": "brain:project:00000000-0000-4000-8000-000000000001",
+              "derivation_kind": "import_metadata",
+              "extractor": "canvas-family-user",
+              "extractor_version": "0.1.0"
+            },
+            "authority": "candidate",
+            "confirmation_status": "pending",
+            "status": "current",
+            "valid_from": null,
+            "valid_to": null,
+            "sensitivity": "personal_private",
+            "source_refs": [
+              {
+                "source_id": "source:conversation:12f465a6d3ad398afcc2c861",
+                "document_id": null,
+                "version_id": null,
+                "content_fragment_id": "fragment:conversation:eaef448b658d86ffefb040d5",
+                "source_anchor": {
+                  "type": "conversation_message",
+                  "value": {
+                    "conversation_id": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000001:2",
+                    "message_id": "00000000-0000-4000-8000-000000000001",
+                    "role": "user",
+                    "workflow_id": "00000000-0000-4000-8000-000000000001",
+                    "session_id": "00000000-0000-4000-8000-000000000001",
+                    "source_id": "canvas:session:00000000-0000-4000-8000-000000000001",
+                    "source_revision": 2,
+                    "transcript_version": 2,
+                    "transcript_ordinal": 0,
+                    "message_hash": "c57d4769708f27a5c445c230c7a08410c9243dc0d94e3b6cf77c095fcf16c25f",
+                    "snapshot_hash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "reviewHistory": [],
+      "subjectRootId": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a"
+    },
+    {
+      "protocolVersion": 1,
+      "workflowId": "00000000-0000-4000-8000-000000000001",
+      "graphRevision": 5,
+      "sourceWatermarks": [
+        {
+          "sourceId": "canvas:session:00000000-0000-4000-8000-000000000001",
+          "sourceRevision": 2,
+          "contentHash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+        }
+      ],
+      "graphSlice": {
+        "schema_version": "graph-slice/0.1",
+        "slice_id": "canvas:workflow:00000000-0000-4000-8000-000000000001:revision:5",
+        "graph": "me_who",
+        "as_of_time": "2026-10-06T22:56:33.979382Z",
+        "root_ids": [
+          "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a"
+        ],
+        "summary": "本人 · 当前私有项目",
+        "nodes": [
+          {
+            "schema_version": "graph-node/0.1",
+            "id": "who:collaboration-rule:c36a4ae8e0faff1dcfc94e8d",
+            "graph": "me_who",
+            "type": "CollaborationRule",
+            "label": "所有修改先人工确认",
+            "properties": {
+              "statement": "所有修改先人工确认",
+              "derivation_kind": "explicit_rule",
+              "extractor": "explicit-statements",
+              "extractor_version": "0.1.0",
+              "project_ids": [
+                "brain:project:00000000-0000-4000-8000-000000000001"
+              ],
+              "subject_root_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a"
+            },
+            "authority": "human_confirmed",
+            "confirmation_status": "human_confirmed",
+            "status": "current",
+            "valid_from": "2026-10-02T00:00:00Z",
+            "valid_to": null,
+            "sensitivity": "personal_private",
+            "source_refs": [
+              {
+                "source_id": "source:conversation:12f465a6d3ad398afcc2c861",
+                "document_id": null,
+                "version_id": null,
+                "content_fragment_id": "fragment:conversation:db073662583a8ab129b99988",
+                "source_anchor": {
+                  "type": "conversation_message",
+                  "value": {
+                    "conversation_id": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000001:2",
+                    "message_id": "00000000-0000-4000-8000-000000000002",
+                    "role": "user",
+                    "workflow_id": "00000000-0000-4000-8000-000000000001",
+                    "session_id": "00000000-0000-4000-8000-000000000001",
+                    "source_id": "canvas:session:00000000-0000-4000-8000-000000000001",
+                    "source_revision": 2,
+                    "transcript_version": 2,
+                    "transcript_ordinal": 1,
+                    "message_hash": "7f1ea6b06bcd8a83c7f1287e11a0c7517629b273b1c8e0209df6d3b3225e82e0",
+                    "snapshot_hash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "schema_version": "graph-node/0.1",
+            "id": "who:preference:410b73478d00b856a7c7d109",
+            "graph": "me_who",
+            "type": "Preference",
+            "label": "先给架构依据",
+            "properties": {
+              "statement": "先给架构依据",
+              "derivation_kind": "explicit_rule",
+              "extractor": "explicit-statements",
+              "extractor_version": "0.1.0",
+              "project_ids": [
+                "brain:project:00000000-0000-4000-8000-000000000001"
+              ],
+              "task_types": [
+                "technical_architecture",
+                "product_design"
+              ],
+              "subject_root_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a"
+            },
+            "authority": "human_confirmed",
+            "confirmation_status": "human_confirmed",
+            "status": "current",
+            "valid_from": "2026-10-02T00:00:00Z",
+            "valid_to": null,
+            "sensitivity": "personal_private",
+            "source_refs": [
+              {
+                "source_id": "source:conversation:12f465a6d3ad398afcc2c861",
+                "document_id": null,
+                "version_id": null,
+                "content_fragment_id": "fragment:conversation:eaef448b658d86ffefb040d5",
+                "source_anchor": {
+                  "type": "conversation_message",
+                  "value": {
+                    "conversation_id": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000001:2",
+                    "message_id": "00000000-0000-4000-8000-000000000001",
+                    "role": "user",
+                    "workflow_id": "00000000-0000-4000-8000-000000000001",
+                    "session_id": "00000000-0000-4000-8000-000000000001",
+                    "source_id": "canvas:session:00000000-0000-4000-8000-000000000001",
+                    "source_revision": 2,
+                    "transcript_version": 2,
+                    "transcript_ordinal": 0,
+                    "message_hash": "c57d4769708f27a5c445c230c7a08410c9243dc0d94e3b6cf77c095fcf16c25f",
+                    "snapshot_hash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "schema_version": "graph-node/0.1",
+            "id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a",
+            "graph": "me_who",
+            "type": "User",
+            "label": "本人 · 当前项目",
+            "properties": {
+              "identity": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a",
+              "subject_root_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a",
+              "family_ref": "family:fixture",
+              "person_ref": "person:fixture",
+              "project_id": "brain:project:00000000-0000-4000-8000-000000000001",
+              "derivation_kind": "import_metadata",
+              "extractor": "canvas-family-user",
+              "extractor_version": "0.1.0"
+            },
+            "authority": "human_confirmed",
+            "confirmation_status": "human_confirmed",
+            "status": "current",
+            "valid_from": null,
+            "valid_to": null,
+            "sensitivity": "personal_private",
+            "source_refs": [
+              {
+                "source_id": "source:conversation:12f465a6d3ad398afcc2c861",
+                "document_id": null,
+                "version_id": null,
+                "content_fragment_id": "fragment:conversation:eaef448b658d86ffefb040d5",
+                "source_anchor": {
+                  "type": "conversation_message",
+                  "value": {
+                    "conversation_id": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000001:2",
+                    "message_id": "00000000-0000-4000-8000-000000000001",
+                    "role": "user",
+                    "workflow_id": "00000000-0000-4000-8000-000000000001",
+                    "session_id": "00000000-0000-4000-8000-000000000001",
+                    "source_id": "canvas:session:00000000-0000-4000-8000-000000000001",
+                    "source_revision": 2,
+                    "transcript_version": 2,
+                    "transcript_ordinal": 0,
+                    "message_hash": "c57d4769708f27a5c445c230c7a08410c9243dc0d94e3b6cf77c095fcf16c25f",
+                    "snapshot_hash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "edges": [
+          {
+            "schema_version": "graph-edge/0.1",
+            "id": "edge:me_who:7107ea049ea679118711d178",
+            "graph": "me_who",
+            "type": "PREFERS",
+            "from_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a",
+            "to_id": "who:preference:410b73478d00b856a7c7d109",
+            "properties": {
+              "derivation_kind": "explicit_rule",
+              "extractor": "explicit-statements",
+              "extractor_version": "0.1.0",
+              "subject_root_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a"
+            },
+            "authority": "human_confirmed",
+            "confirmation_status": "human_confirmed",
+            "confidence": 1.0,
+            "valid_from": "2026-10-02T00:00:00Z",
+            "valid_to": null,
+            "sensitivity": "personal_private",
+            "source_refs": [
+              {
+                "source_id": "source:conversation:12f465a6d3ad398afcc2c861",
+                "document_id": null,
+                "version_id": null,
+                "content_fragment_id": "fragment:conversation:eaef448b658d86ffefb040d5",
+                "source_anchor": {
+                  "type": "conversation_message",
+                  "value": {
+                    "conversation_id": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000001:2",
+                    "message_id": "00000000-0000-4000-8000-000000000001",
+                    "role": "user",
+                    "workflow_id": "00000000-0000-4000-8000-000000000001",
+                    "session_id": "00000000-0000-4000-8000-000000000001",
+                    "source_id": "canvas:session:00000000-0000-4000-8000-000000000001",
+                    "source_revision": 2,
+                    "transcript_version": 2,
+                    "transcript_ordinal": 0,
+                    "message_hash": "c57d4769708f27a5c445c230c7a08410c9243dc0d94e3b6cf77c095fcf16c25f",
+                    "snapshot_hash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "schema_version": "graph-edge/0.1",
+            "id": "edge:me_who:8dabf64400d6e6696f3339af",
+            "graph": "me_who",
+            "type": "HAS_COLLABORATION_RULE",
+            "from_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a",
+            "to_id": "who:collaboration-rule:c36a4ae8e0faff1dcfc94e8d",
+            "properties": {
+              "derivation_kind": "explicit_rule",
+              "extractor": "explicit-statements",
+              "extractor_version": "0.1.0",
+              "subject_root_id": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a"
+            },
+            "authority": "human_confirmed",
+            "confirmation_status": "human_confirmed",
+            "confidence": 1.0,
+            "valid_from": "2026-10-02T00:00:00Z",
+            "valid_to": null,
+            "sensitivity": "personal_private",
+            "source_refs": [
+              {
+                "source_id": "source:conversation:12f465a6d3ad398afcc2c861",
+                "document_id": null,
+                "version_id": null,
+                "content_fragment_id": "fragment:conversation:db073662583a8ab129b99988",
+                "source_anchor": {
+                  "type": "conversation_message",
+                  "value": {
+                    "conversation_id": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000001:2",
+                    "message_id": "00000000-0000-4000-8000-000000000002",
+                    "role": "user",
+                    "workflow_id": "00000000-0000-4000-8000-000000000001",
+                    "session_id": "00000000-0000-4000-8000-000000000001",
+                    "source_id": "canvas:session:00000000-0000-4000-8000-000000000001",
+                    "source_revision": 2,
+                    "transcript_version": 2,
+                    "transcript_ordinal": 1,
+                    "message_hash": "7f1ea6b06bcd8a83c7f1287e11a0c7517629b273b1c8e0209df6d3b3225e82e0",
+                    "snapshot_hash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "evidence_handles": [
+          {
+            "source_id": "source:conversation:12f465a6d3ad398afcc2c861",
+            "document_id": null,
+            "version_id": null,
+            "content_fragment_id": "fragment:conversation:db073662583a8ab129b99988",
+            "source_anchor": {
+              "type": "conversation_message",
+              "value": {
+                "conversation_id": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000001:2",
+                "message_id": "00000000-0000-4000-8000-000000000002",
+                "role": "user",
+                "workflow_id": "00000000-0000-4000-8000-000000000001",
+                "session_id": "00000000-0000-4000-8000-000000000001",
+                "source_id": "canvas:session:00000000-0000-4000-8000-000000000001",
+                "source_revision": 2,
+                "transcript_version": 2,
+                "transcript_ordinal": 1,
+                "message_hash": "7f1ea6b06bcd8a83c7f1287e11a0c7517629b273b1c8e0209df6d3b3225e82e0",
+                "snapshot_hash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+              }
+            }
+          },
+          {
+            "source_id": "source:conversation:12f465a6d3ad398afcc2c861",
+            "document_id": null,
+            "version_id": null,
+            "content_fragment_id": "fragment:conversation:eaef448b658d86ffefb040d5",
+            "source_anchor": {
+              "type": "conversation_message",
+              "value": {
+                "conversation_id": "00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000001:2",
+                "message_id": "00000000-0000-4000-8000-000000000001",
+                "role": "user",
+                "workflow_id": "00000000-0000-4000-8000-000000000001",
+                "session_id": "00000000-0000-4000-8000-000000000001",
+                "source_id": "canvas:session:00000000-0000-4000-8000-000000000001",
+                "source_revision": 2,
+                "transcript_version": 2,
+                "transcript_ordinal": 0,
+                "message_hash": "c57d4769708f27a5c445c230c7a08410c9243dc0d94e3b6cf77c095fcf16c25f",
+                "snapshot_hash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2"
+              }
+            }
+          }
+        ],
+        "excluded": {
+          "superseded": [],
+          "unauthorized": []
+        },
+        "truncated": false
+      },
+      "candidates": [],
+      "reviewHistory": [
+        {
+          "changeId": "change:01c7597be9bbe7b2172d0c6ede7b4c24",
+          "sourceId": "canvas:session:00000000-0000-4000-8000-000000000001",
+          "sourceRevision": 2,
+          "sourceHash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2",
+          "status": "approved",
+          "graphRevision": 3,
+          "approvedObjectId": "who:collaboration-rule:c36a4ae8e0faff1dcfc94e8d",
+          "expectedPayloadHash": "17d7fe5731038bfca599d7abdbdffbd61ca60c551055e46297816d10ab6b5ac7"
+        },
+        {
+          "changeId": "change:230fe0c708b1a36326154b6d5eea5fda",
+          "sourceId": "canvas:session:00000000-0000-4000-8000-000000000001",
+          "sourceRevision": 2,
+          "sourceHash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2",
+          "status": "approved",
+          "graphRevision": 2,
+          "approvedObjectId": "who:preference:410b73478d00b856a7c7d109",
+          "expectedPayloadHash": "9d28db0257479c3ddc2eedb276a940aade784bf713e435a29308839820f03246"
+        },
+        {
+          "changeId": "change:40c1b761c2f3435e2ef243d560f3d027",
+          "sourceId": "canvas:session:00000000-0000-4000-8000-000000000001",
+          "sourceRevision": 2,
+          "sourceHash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2",
+          "status": "approved",
+          "graphRevision": 5,
+          "approvedObjectId": "edge:me_who:8dabf64400d6e6696f3339af",
+          "expectedPayloadHash": "cecf87eae45c46f4ba2dfba944cf87a6afa18d6a6d7cc731a6cba20f5cbcd085"
+        },
+        {
+          "changeId": "change:59fac35f759373c4da9f2b0139655932",
+          "sourceId": "canvas:session:00000000-0000-4000-8000-000000000001",
+          "sourceRevision": 2,
+          "sourceHash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2",
+          "status": "approved",
+          "graphRevision": 4,
+          "approvedObjectId": "edge:me_who:7107ea049ea679118711d178",
+          "expectedPayloadHash": "6e8d184b68d58481d652008b9c2f3183dd1a9991a7194758a876671cd9ecf635"
+        },
+        {
+          "changeId": "change:canvas-family-user:f76d28b7a8930354f1f5173251defd5c1e75c9cd3fa3bb201e9e415bfa412cd6",
+          "sourceId": "canvas:session:00000000-0000-4000-8000-000000000001",
+          "sourceRevision": 2,
+          "sourceHash": "d61b1daf9cb83e704cdc3a3ffb0735df4b0aeb335a4b1ce103c16d42ee89e7d2",
+          "status": "approved",
+          "graphRevision": 1,
+          "approvedObjectId": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a",
+          "expectedPayloadHash": "6e4d79f9dce4168c4794d74e6012b4d7c4fa4bc93af13bed22577292b3c8c50a"
+        }
+      ],
+      "subjectRootId": "who:user:ffd58bc69614c4a9902343b52d632b32627714e8306f9814c79f4da257cc064a"
+    }
+  ]
+}

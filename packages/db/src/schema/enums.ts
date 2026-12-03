@@ -6,6 +6,28 @@ export const runtimeKind = pgEnum('runtime_kind', [
   'letta',
   'langgraph',
   'canvas-native',
+  'family-federation',
+]);
+
+export const agentAuthority = pgEnum('agent_authority', ['local', 'family']);
+
+export const agentGrantSource = pgEnum('agent_grant_source', ['local', 'family']);
+
+export const familyRuntimeSessionState = pgEnum(
+  'family_runtime_session_state',
+  ['unbound', 'bound'],
+);
+
+export const familyInvocationState = pgEnum('family_invocation_state', [
+  'prepared',
+  'dispatching',
+  'succeeded',
+  'failed',
+  'result_unavailable',
+]);
+
+export const transcriptGapKind = pgEnum('transcript_gap_kind', [
+  'family_result_unavailable',
 ]);
 
 export const bindingStatus = pgEnum('binding_status', [
@@ -53,6 +75,7 @@ export const runStatus = pgEnum('run_status', [
   'succeeded',
   'failed',
   'cancelled',
+  'result_unavailable',
 ]);
 
 export const messageRole = pgEnum('message_role', [

@@ -1,8 +1,8 @@
 import { getModelCatalog } from '@ai-super-canvas/ai';
 import { connection } from 'next/server';
-import { WorkspacePrototype } from '../components/workspace-prototype';
+import { ProductWorkbench } from '../components/product-workbench';
 
 export default async function HomePage() {
   await connection();
-  return <WorkspacePrototype modelCatalog={getModelCatalog()} />;
+  return <ProductWorkbench modelCatalog={getModelCatalog()} />;
 }

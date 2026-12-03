@@ -1,0 +1,12 @@
+export {inspectWorkbenchCookieNames} from './workbench-cookie-parser';
+export type {WorkbenchCookieNames} from './workbench-cookie-parser';
+import type {WorkbenchCookieIssue,WorkbenchCookieFieldIssues} from './workbench-cookie-parser';
+const allowedCodes=['ENTRY_SESSION_INVALID','ENTRY_SESSION_EXPIRED','DEVICE_AUTH_INVALID','DEVICE_REVOKED','FEDERATION_SERVICE_UNAUTHORIZED','GATEWAY_INTERNAL_ERROR','PAIRING_INVALID','PAIRING_EXPIRED','PAIRING_CONSUMED','PAIRING_ATTEMPTS_EXCEEDED','PAIRING_TARGET_INACTIVE','PERSONAL_ASSISTANT_REQUIRED','WEB_REQUEST_FORBIDDEN','REQUEST_INVALID']as const;
+export interface WorkbenchAuthDiagnostic{source:'cookie_preflight'|'family_session'|'family_pairing'|'family_transport';reason:'missing_session_cookie_names'|'duplicate_cookie_names'|'malformed_cookie'|'upstream_rejected'|'timeout'|'network'|'invalid_service_credential'|'invalid_family_response';cookieIssues?:WorkbenchCookieIssue[];cookieFields?:WorkbenchCookieFieldIssues[];familyStatus?:number;familyCode?:typeof allowedCodes[number]|'unknown'}
+export class WorkbenchAuthError extends Error{constructor(code:'FORBIDDEN'|'UNAVAILABLE'|'CONFLICT'|'INVALID_REQUEST',readonly diagnostic:WorkbenchAuthDiagnostic){super(code);this.name='WorkbenchAuthError';}}
+/** Both existing Family error envelopes; bounded reads, fixed allowlist, no message/URL/identity capture. */
+export async function safeFamilyAuthCode(response:Response):Promise<NonNullable<WorkbenchAuthDiagnostic['familyCode']>>{
+ const reader=response.body?.getReader();if(!reader)return'unknown';let timer:ReturnType<typeof setTimeout>|undefined;
+ const read=async()=>{let size=0;const chunks:Uint8Array[]=[];for(;;){const result=await reader.read();if(result.done)break;size+=result.value.byteLength;if(size>4096)throw Error('DIAGNOSTIC_BODY_LIMIT');chunks.push(result.value);}const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}const body=JSON.parse(new TextDecoder().decode(bytes));const code=body?.error?.code??body?.code;return allowedCodes.find(allowed=>allowed===code)??'unknown';};
+ try{return await Promise.race([read(),new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(Error('DIAGNOSTIC_BODY_TIMEOUT')),250);})]);}catch{void reader.cancel().catch(()=>{});return'unknown';}finally{clearTimeout(timer);try{reader.releaseLock();}catch{/* A cancelled read may still be settling; no body or exception escapes. */}}
+}

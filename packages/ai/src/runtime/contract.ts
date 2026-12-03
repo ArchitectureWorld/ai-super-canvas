@@ -1,11 +1,19 @@
 import { createHash } from 'node:crypto';
 
+import type {
+  FamilyRunInvocationContext,
+  FamilyTransportDispatchFacts,
+  FamilyTransportInvocationResponse,
+  FamilyTransportInvocationStatus,
+} from './family-federation-transport';
+
 export type RuntimeKind =
   | 'fake'
   | 'hermes-acp'
   | 'letta'
   | 'langgraph'
-  | 'canvas-native';
+  | 'canvas-native'
+  | 'family-federation';
 
 export type CapabilitySupport = 'native' | 'adapter' | 'unsupported';
 
@@ -27,7 +35,10 @@ export interface RuntimeCapabilities {
   perSessionMcpPolicy: CapabilitySupport;
   clientIdempotency: CapabilitySupport;
   exactlyOneTerminalEvent: CapabilitySupport;
+  snapshotExport: CapabilitySupport;
   snapshotRestore: CapabilitySupport;
+  sessionEnumeration: CapabilitySupport;
+  sessionRelease?:CapabilitySupport;
   runtimeModelCatalog: CapabilitySupport;
 }
 
@@ -116,23 +127,49 @@ export interface ForkRuntimeSessionInput {
   context: RuntimeContextItem[];
 }
 
-export interface StartRuntimeRunInput {
+interface StartRuntimeRunInputBase {
   commandId: string;
   idempotencyKey: string;
-  binding: RuntimeBindingContext;
   canvasRunId: string;
   canvasSessionId: string;
-  externalSessionRef: string;
-  expectedHistoryDigest: string;
   prompt: RuntimeTranscriptMessage;
   model: RuntimeModelSelection;
   toolPolicy: RuntimeToolPolicy;
   context: RuntimeContextItem[];
 }
 
+export type StartRuntimeRunInput = StartRuntimeRunInputBase & (
+  | {
+      binding: RuntimeBindingContext & { runtimeKind: 'family-federation' };
+      externalSessionRef: string | null;
+      expectedHistoryDigest: null;
+      family: {
+        context: FamilyRunInvocationContext;
+        dispatch: FamilyTransportDispatchFacts;
+      };
+    }
+  | {
+      binding: RuntimeBindingContext & {
+        runtimeKind?: Exclude<RuntimeKind, 'family-federation'>;
+      };
+      externalSessionRef: string;
+      expectedHistoryDigest: string;
+      family?: never;
+    }
+);
+
 export interface RuntimeRunRef {
   externalRunRef?: string;
   acceptedAt: string;
+  completion?:
+    | {
+        kind: 'family-live';
+        response: FamilyTransportInvocationResponse;
+      }
+    | {
+        kind: 'family-existing';
+        status: FamilyTransportInvocationStatus;
+      };
 }
 
 export type RuntimeEvent =
@@ -176,6 +213,8 @@ export interface RuntimeModelOutputDelta extends RuntimeEventBase {
 
 export interface RuntimeMessageCompleted extends RuntimeEventBase {
   type: 'message.completed';
+  /** Stable public Canvas message UUID; conveys no authority. */
+  canvasMessageId?: string;
   role: 'assistant' | 'tool';
   content: unknown;
   externalMessageRef?: string;
@@ -373,7 +412,10 @@ export interface RuntimeAdapter {
   exportSnapshot(input: LoadRuntimeSessionInput): Promise<RuntimeSnapshot>;
   restoreSnapshot(input: CreateRuntimeSessionInput & {
     snapshot: RuntimeSnapshot;
+    checkpointHash?:string;
   }): Promise<RuntimeSessionRef>;
+  /** Per-Session release supports exact same-command replay; changed identity must conflict. */
+  releaseSession?(input: LoadRuntimeSessionInput): Promise<{outcome: 'released'; externalSessionRef: string}>;
   shutdown(input: {
     binding: RuntimeBindingContext;
     reason: 'test' | 'deploy' | 'idle' | 'failure';
@@ -431,3 +473,5 @@ export function digestRuntimeTranscript(
   const canonicalJson = JSON.stringify(canonicalize(transcript, new Set()));
   return `sha256:${createHash('sha256').update(canonicalJson).digest('hex')}`;
 }
+
+export function runtimeRestoreInputHash(input:CreateRuntimeSessionInput & {snapshot:RuntimeSnapshot;checkpointHash?:string}):string{return digestRuntimeTranscript([{canvasMessageId:input.canvasSessionId,role:'system',content:{commandId:input.commandId,canvasSessionId:input.canvasSessionId,model:input.model,toolPolicy:input.toolPolicy,context:input.context,snapshot:input.snapshot,checkpointHash:input.checkpointHash??null}}]);}

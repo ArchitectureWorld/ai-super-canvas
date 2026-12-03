@@ -54,7 +54,8 @@ export type StoredRunStatus =
   | 'reconciling'
   | 'succeeded'
   | 'failed'
-  | 'cancelled';
+  | 'cancelled'
+  | 'result_unavailable';
 
 export interface RuntimeBindingSnapshot {
   canvasAgentBindingId: string;
@@ -98,21 +99,74 @@ export interface PreparedRun {
   };
   runtime: {
     binding: RuntimeBindingSnapshot;
-    externalSessionRef: string;
-    expectedHistoryDigest: string;
+    externalSessionRef: string | null;
+    expectedHistoryDigest: string | null;
     model: RuntimeModelSnapshot;
     toolPolicy: RuntimeToolPolicySnapshot;
     context: RuntimeContextSnapshot[];
   };
+  family?: {
+    serviceRef: string;
+    product: 'canvas';
+    familyRef: string;
+    personRef: string;
+    agentRef: string;
+    localSessionRef: string;
+  };
 }
 
 export interface PrepareRunInput {
+  previousRunId?:string;
   actor: ActorContext;
   commandId: string;
   idempotencyKey: string;
   sessionId: string;
   content: string;
 }
+
+export interface FamilyDispatchFacts {
+  resultProtocolVersion?: 0 | 1;
+  runId: string;
+  invocationRef: string;
+  correlationRef: string;
+  requestSha256: string;
+  serviceRef: string;
+  product: 'canvas';
+  familyRef: string;
+  personRef: string;
+  agentRef: string;
+  localSessionRef: string;
+  requestedExternalSessionRef: string | null;
+  prompt: string;
+  timeoutMs: number;
+  requestedAt: string;
+  uncertainUntil: string;
+}
+
+export interface FamilyInvocationCompletion {
+  invocationRef: string;
+  correlationRef: string;
+  product: 'canvas';
+  familyRef: string;
+  personRef: string;
+  agentRef: string;
+  localSessionRef: string;
+  status: 'succeeded' | 'failed' | 'cancelled' | 'timed_out';
+  output: string;
+  completedAt: string;
+  externalSessionRef: string;
+}
+
+export type FamilyInvocationRecovery =
+  | { status: 'accepted'; leaseExpiresAt: string; retryAfter: number }
+  | {
+      status: 'succeeded';
+      externalSessionRef: string;
+      completedAt: string;
+      outputAvailable: boolean;
+    }
+  | { status: 'failed'; completedAt: string; errorCode: string }
+  | { status: 'not_found'; observedAt: string };
 
 export interface RuntimeRunAttachment {
   externalRunRef: string;
@@ -136,6 +190,7 @@ export interface PersistableRunEvent {
   externalEventRef?: string;
   occurredAt: string;
   message?: {
+    canvasMessageId?: string;
     role: 'assistant' | 'tool';
     content: unknown;
     externalMessageRef?: string;
@@ -154,7 +209,7 @@ export interface RunRuntimeContext {
   runId: string;
   status: StoredRunStatus;
   binding: RuntimeBindingSnapshot;
-  externalSessionRef: string;
+  externalSessionRef: string | null;
   externalRunRef: string | null;
 }
 
@@ -162,6 +217,16 @@ export interface StoredSessionSnapshot {
   sessionId: string;
   status: string;
   messages: StoredMessage[];
+  gaps: Array<{
+    kind: 'family_result_unavailable';
+    runId: string;
+    createdAt: string;
+  }>;
+  familySession: boolean;
+  familyRunState: null | {
+    kind: 'result_uncertain' | 'retry_available' | 'recovery_available';
+    runId: string;
+  };
   activeRun: null | {
     runId: string;
     status: StoredRunStatus;

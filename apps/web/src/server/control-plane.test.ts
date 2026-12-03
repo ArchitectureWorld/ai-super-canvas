@@ -6,6 +6,7 @@ vi.mock('server-only', () => ({}));
 
 import {
   checkDatabaseReadinessWith,
+  createConfiguredFamilyTransport,
   createControlPlaneContext,
   createControlPlaneLoader,
   createControlPlaneLoaders,
@@ -52,6 +53,7 @@ function factory(input: {
   let pumpIndex = 0;
   const runtime = { kind: 'runtime' };
   const service = { kind: 'service' };
+  const familyTransport = { kind: 'family-transport' };
 
   const result = {
     createRepository: vi.fn(() => {
@@ -59,7 +61,11 @@ function factory(input: {
       repositoryIndex += 1;
       return value!;
     }),
-    createRuntime: vi.fn(() => runtime),
+    createFamilyTransport: vi.fn(() => familyTransport),
+    createRuntime: vi.fn((_transport: unknown) => {
+      void _transport;
+      return runtime;
+    }),
     createEventPump: vi.fn(() => {
       const reconcileAfterRestart =
         reconcile[pumpIndex] ?? reconcile.at(-1);
@@ -68,7 +74,18 @@ function factory(input: {
         reconcileAfterRestart: vi.fn(reconcileAfterRestart),
       };
     }),
-    createService: vi.fn(() => service),
+    createService: vi.fn((
+      _repository: unknown,
+      _runtime: unknown,
+      _eventPump: unknown,
+      _transport: unknown,
+    ) => {
+      void _repository;
+      void _runtime;
+      void _eventPump;
+      void _transport;
+      return service;
+    }),
   };
 
   return result as unknown as ControlPlaneFactory & typeof result;
@@ -126,9 +143,16 @@ describe('control-plane composition root', () => {
     const context = await loading;
 
     expect(context.repository).toBe(repo);
+    expect(configuredFactory.createFamilyTransport).toHaveBeenCalledTimes(1);
+    expect(configuredFactory.createRuntime).toHaveBeenCalledExactlyOnceWith(
+      configuredFactory.createFamilyTransport.mock.results[0]?.value,
+    );
     expect(configuredFactory.createRuntime).toHaveBeenCalledTimes(1);
     expect(configuredFactory.createEventPump).toHaveBeenCalledTimes(1);
     expect(configuredFactory.createService).toHaveBeenCalledTimes(1);
+    expect(configuredFactory.createService.mock.calls[0]?.[3]).toBe(
+      configuredFactory.createFamilyTransport.mock.results[0]?.value,
+    );
   });
 
   it('closes the repository when context initialization fails', async () => {
@@ -188,6 +212,7 @@ describe('control-plane composition root', () => {
     expect(checkReadiness).toHaveBeenNthCalledWith(1, 1000);
     expect(checkReadiness).toHaveBeenNthCalledWith(2, 1000);
     expect(configuredFactory.createRuntime).not.toHaveBeenCalled();
+    expect(configuredFactory.createFamilyTransport).not.toHaveBeenCalled();
     expect(configuredFactory.createEventPump).not.toHaveBeenCalled();
     expect(configuredFactory.createService).not.toHaveBeenCalled();
 
@@ -196,6 +221,7 @@ describe('control-plane composition root', () => {
     expect(context.repository).toBe(repo);
     expect(configuredFactory.createRepository).toHaveBeenCalledTimes(1);
     expect(configuredFactory.createRuntime).toHaveBeenCalledTimes(1);
+    expect(configuredFactory.createFamilyTransport).toHaveBeenCalledTimes(1);
     expect(configuredFactory.createEventPump).toHaveBeenCalledTimes(1);
     expect(configuredFactory.createService).toHaveBeenCalledTimes(1);
     expect(
@@ -228,6 +254,27 @@ describe('control-plane composition root', () => {
     expect(firstRepository.close).toHaveBeenCalledTimes(1);
     expect(context.repository).toBe(secondRepository);
     expect(configuredFactory.createRepository).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails closed for missing, extra, or unsafe Family transport config', () => {
+    expect(() => createConfiguredFamilyTransport({})).toThrow();
+    expect(() => createConfiguredFamilyTransport({
+      FAMILY_AI_FEDERATION_ORIGIN: 'https://family.example',
+      FAMILY_AI_FEDERATION_CREDENTIAL_PATH: '/run/credentials/canvas.token',
+      FAMILY_AI_FEDERATION_TOKEN: 'must-never-be-configured',
+    } as never)).toThrow();
+    expect(() => createConfiguredFamilyTransport({
+      FAMILY_AI_FEDERATION_ORIGIN: 'https://test-user:test-password@family.example',
+      FAMILY_AI_FEDERATION_CREDENTIAL_PATH: '/run/credentials/canvas.token',
+    })).toThrow();
+  });
+
+  it('creates a non-serializable Family transport from only origin and credential path', () => {
+    const transport = createConfiguredFamilyTransport({
+      FAMILY_AI_FEDERATION_ORIGIN: 'https://family.example',
+      FAMILY_AI_FEDERATION_CREDENTIAL_PATH: '/run/credentials/canvas.token',
+    });
+    expect(JSON.stringify(transport)).toBe('{}');
   });
 
   it('trims local server identity and defaults its subject', () => {

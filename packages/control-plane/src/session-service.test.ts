@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {
   DeterministicFakeRuntime,
   RuntimeAdapterError,
@@ -718,6 +719,736 @@ describe('SessionService Session creation', () => {
   });
 });
 
+describe('SessionService Family Run orchestration', () => {
+  const familyAuthority = {
+    product: 'canvas' as const,
+    actorContextRef: 'actor-context:family-run',
+    familyRef: 'family:family-run',
+    personRef: 'person:family-run',
+  };
+
+  function familyPreparedRun() {
+    return {
+      commandReceiptId: ids.receiptId,
+      phase: 'canvas_prepared' as const,
+      workflowId: ids.workflowId,
+      sessionId: ids.sessionId,
+      runId: '90909090-9090-4090-8090-909090909090',
+      status: 'queued' as const,
+      prompt: {
+        canvasMessageId: '91919191-9191-4191-8191-919191919191',
+        role: 'user' as const,
+        content: 'Family prompt',
+      },
+      runtime: {
+        binding: {
+          canvasAgentBindingId: ids.bindingId,
+          agentId: ids.agentId,
+          runtimeKind: 'family-federation',
+          isolationKey: 'family-agent:agent:family-run',
+        },
+        externalSessionRef: null,
+        expectedHistoryDigest: null,
+        model: { providerKey: 'family', modelKey: 'family-managed' },
+        toolPolicy: {
+          allowedToolKeys: [],
+          deniedToolKeys: [],
+          approvalRequiredToolKeys: [],
+        },
+        context: [],
+      },
+      family: {
+        serviceRef: 'service:canvas',
+        product: 'canvas' as const,
+        familyRef: familyAuthority.familyRef,
+        personRef: familyAuthority.personRef,
+        agentRef: 'agent:family-run',
+        localSessionRef: `local-session:${ids.sessionId}`,
+      },
+    };
+  }
+
+  function familyDispatchFacts(protocolVersion: 0 | 1 = 1) {
+    const facts = {
+      resultProtocolVersion: protocolVersion,
+      runId: familyPreparedRun().runId,
+      invocationRef: 'invocation:family-run',
+      correlationRef: 'correlation:family-run',
+      requestSha256: 'b2f064dd796ec8273a8f8ed59be3881e8075c893076369f8b9a1e9a06fbb531a',
+      serviceRef: 'service:canvas',
+      product: 'canvas' as const,
+      familyRef: familyAuthority.familyRef,
+      personRef: familyAuthority.personRef,
+      agentRef: 'agent:family-run',
+      localSessionRef: `local-session:${ids.sessionId}`,
+      requestedExternalSessionRef: null,
+      prompt: 'Family prompt',
+      timeoutMs: 120_000,
+      requestedAt: '2026-08-29T06:00:00.000Z',
+      uncertainUntil: '2026-08-29T06:02:35.000Z',
+    };
+    facts.requestSha256 = createHash('sha256').update(JSON.stringify({protocolVersion:1,invocationRef:facts.invocationRef,
+      correlationRef:facts.correlationRef,serviceRef:facts.serviceRef,product:facts.product,familyRef:facts.familyRef,
+      personRef:facts.personRef,agentRef:facts.agentRef,localSessionRef:facts.localSessionRef,prompt:facts.prompt,
+      timeoutMs:facts.timeoutMs,...(protocolVersion === 1 ? {resultPersistence:'durable-v1'} : {})})).digest('hex');
+    return facts;
+  }
+
+  function familyRepository(protocolVersion: 0 | 1 = 1) {
+    return {
+      prepareRun: vi.fn().mockResolvedValue(familyPreparedRun()),
+      beginFamilyDispatch: vi.fn().mockResolvedValue({...familyDispatchFacts(protocolVersion),dispatchPermit:'acquired'}),
+      getFamilyDispatchFacts: vi.fn().mockResolvedValue(familyDispatchFacts(protocolVersion)),
+      finalizeFamilyRun: vi.fn().mockResolvedValue({
+        runId: familyPreparedRun().runId,
+        status: 'succeeded',
+      }),
+      reconcileFamilyRun: vi.fn().mockResolvedValue({
+        runId: familyPreparedRun().runId,
+        state: 'result_unavailable',
+      }),
+    };
+  }
+
+  const familyRequest = {
+    actor,
+    commandId: ids.commandId,
+    idempotencyKey: 'family-run',
+    sessionId: ids.sessionId,
+    content: 'Family prompt',
+    family: familyAuthority,
+  };
+
+  it('does not query or advance any legacy dispatching command under the new recovery flow', async () => {
+    const repository = familyRepository(0);
+    repository.prepareRun.mockResolvedValue({...familyPreparedRun(),phase:'runtime_dispatched',status:'running'});
+    const transport={invoke:vi.fn(),recover:vi.fn(),readResult:vi.fn()};
+    const service=new SessionService(repository as unknown as ControlPlaneRepository,{startRun:vi.fn()} as unknown as RuntimeAdapter,pump,transport);
+    await expect(service.startRun(familyRequest)).rejects.toMatchObject({code:'family_result_uncertain'});
+    expect(transport.invoke).not.toHaveBeenCalled();expect(transport.recover).not.toHaveBeenCalled();expect(transport.readResult).not.toHaveBeenCalled();
+    expect(repository.beginFamilyDispatch).not.toHaveBeenCalled();expect(repository.reconcileFamilyRun).not.toHaveBeenCalled();expect(repository.finalizeFamilyRun).not.toHaveBeenCalled();
+  });
+
+  it('observes a lost dispatch race without another POST', async () => {
+    const runtime = {startRun: vi.fn()};
+    const repository = familyRepository();
+    repository.beginFamilyDispatch.mockResolvedValueOnce({...familyDispatchFacts(), dispatchPermit: 'observe'});
+    const transport = {invoke: vi.fn(), recover: vi.fn().mockResolvedValue({status: 'not_found'})};
+    const service = new SessionService(repository as unknown as ControlPlaneRepository, runtime as unknown as RuntimeAdapter, pump, transport);
+    await expect(service.startRun(familyRequest)).rejects.toThrow();
+    expect(transport.invoke).not.toHaveBeenCalled();
+    expect(transport.recover).toHaveBeenCalledOnce();
+    expect(repository.reconcileFamilyRun).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['blank prompt', { ...familyRequest, content: '   ' }],
+    ['oversize prompt', { ...familyRequest, content: 'x'.repeat(12_001) }],
+    ['invalid live context', {
+      ...familyRequest,
+      family: { ...familyAuthority, actorContextRef: 'actor-context:' },
+    }],
+  ])('rejects invalid Family request %s before durable prepare', async (
+    _name,
+    invalidRequest,
+  ) => {
+    const repository = familyRepository();
+    const transport = { invoke: vi.fn(), recover: vi.fn() };
+    const service = new SessionService(
+      repository as unknown as ControlPlaneRepository,
+      { startRun: vi.fn() } as unknown as RuntimeAdapter,
+      pump,
+      transport,
+    );
+    await expect(service.startRun(invalidRequest)).rejects.toBeInstanceOf(
+      RuntimeAdapterError,
+    );
+    expect(repository.prepareRun).not.toHaveBeenCalled();
+    expect(repository.beginFamilyDispatch).not.toHaveBeenCalled();
+    expect(transport.invoke).not.toHaveBeenCalled();
+  });
+
+  it('begins durable dispatch immediately before one live transport call and finalize', async () => {
+    const repository = familyRepository();
+    const runtime = { startRun: vi.fn() };
+    const transport = {
+      invoke: vi.fn().mockResolvedValue({
+        kind: 'live',
+        response: {
+          protocolVersion: 1,
+          scope: {
+            serviceRef: 'service:canvas',
+            product: 'canvas',
+            actorContextRef: familyAuthority.actorContextRef,
+            familyRef: familyAuthority.familyRef,
+            personRef: familyAuthority.personRef,
+            agentRef: 'agent:family-run',
+            localSessionRef: `local-session:${ids.sessionId}`,
+          },
+          correlationRef: 'correlation:family-run',
+          result: {
+            protocolVersion: 1,
+            invocationRef: 'invocation:family-run',
+            correlationRef: 'correlation:family-run',
+            status: 'succeeded',
+            output: 'Family answer',
+            completedAt: '2026-08-29T06:00:02.000Z',
+            externalSessionRef: 'external-session:family-run',
+          },
+        },
+      }),
+      recover: vi.fn(),
+    };
+    const service = new SessionService(
+      repository as unknown as ControlPlaneRepository,
+      runtime as unknown as RuntimeAdapter,
+      pump,
+      transport,
+    );
+
+    await expect(service.startRun(familyRequest)).resolves.toEqual({
+      runId: familyPreparedRun().runId,
+      status: 'succeeded',
+    });
+    expect(repository.beginFamilyDispatch).toHaveBeenCalledOnce();
+    expect(transport.invoke).toHaveBeenCalledOnce();
+    expect(repository.finalizeFamilyRun).toHaveBeenCalledOnce();
+    expect(repository.beginFamilyDispatch.mock.invocationCallOrder[0])
+      .toBeLessThan(transport.invoke.mock.invocationCallOrder[0]!);
+    expect(transport.invoke.mock.invocationCallOrder[0])
+      .toBeLessThan(repository.finalizeFamilyRun.mock.invocationCallOrder[0]!);
+    expect(runtime.startRun).not.toHaveBeenCalled();
+    expect(repository.reconcileFamilyRun).not.toHaveBeenCalled();
+    expect(pump.start).not.toHaveBeenCalled();
+  });
+
+  it('passes the exact spaced persisted prompt to Family transport', async () => {
+    const repository = familyRepository();
+    repository.prepareRun.mockResolvedValueOnce({
+      ...familyPreparedRun(),
+      prompt: { ...familyPreparedRun().prompt, content: '  Family prompt  ' },
+    });
+    repository.beginFamilyDispatch.mockResolvedValueOnce({
+      ...familyDispatchFacts(),
+      dispatchPermit: 'acquired',
+      prompt: '  Family prompt  ',
+      requestSha256: '2bd152e25be4701c66c9e3132c80dc93b6ab0c97e47f94d3f36b373bbeca4dac',
+    });
+    const transport = {
+      invoke: vi.fn().mockResolvedValue({
+        kind: 'existing',
+        status: {
+          protocolVersion: 1,
+          invocationRef: 'invocation:family-run',
+          correlationRef: 'correlation:family-run',
+          scope: {
+            serviceRef: 'service:canvas',
+            product: 'canvas',
+            actorContextRef: familyAuthority.actorContextRef,
+            familyRef: familyAuthority.familyRef,
+            personRef: familyAuthority.personRef,
+            agentRef: 'agent:family-run',
+            localSessionRef: `local-session:${ids.sessionId}`,
+          },
+          status: 'accepted',
+          leaseExpiresAt: '2026-08-29T06:02:35.000Z',
+          retryAfter: 2,
+        },
+      }),
+      recover: vi.fn(),
+    };
+    const service = new SessionService(
+      repository as unknown as ControlPlaneRepository,
+      { startRun: vi.fn() } as unknown as RuntimeAdapter,
+      pump,
+      transport,
+    );
+    await service.startRun({ ...familyRequest, content: '  Family prompt  ' });
+    expect(transport.invoke).toHaveBeenCalledWith({
+      context: expect.anything(),
+      dispatch: expect.objectContaining({ prompt: '  Family prompt  ' }),
+    });
+  });
+
+  it('routes every existing transport status only through reconcile', async () => {
+    const repository = familyRepository();
+    const runtime = { startRun: vi.fn() };
+    const transport = {
+      invoke: vi.fn().mockResolvedValue({
+        kind: 'existing',
+        status: {
+          protocolVersion: 1,
+          invocationRef: 'invocation:family-run',
+          correlationRef: 'correlation:family-run',
+          scope: {
+            serviceRef: 'service:canvas',
+            product: 'canvas',
+            actorContextRef: familyAuthority.actorContextRef,
+            familyRef: familyAuthority.familyRef,
+            personRef: familyAuthority.personRef,
+            agentRef: 'agent:family-run',
+            localSessionRef: `local-session:${ids.sessionId}`,
+          },
+          status: 'succeeded',
+          externalSessionRef: 'external-session:recovered',
+          completedAt: '2026-08-29T06:00:03.000Z',
+          outputAvailable: false,
+        },
+      }),
+      recover: vi.fn(),
+    };
+    const service = new SessionService(
+      repository as unknown as ControlPlaneRepository,
+      runtime as unknown as RuntimeAdapter,
+      pump,
+      transport,
+    );
+
+    await expect(service.startRun(familyRequest)).rejects.toMatchObject({code:'family_result_uncertain'});
+    expect(repository.reconcileFamilyRun).not.toHaveBeenCalled();
+    expect(repository.finalizeFamilyRun).not.toHaveBeenCalled();
+    expect(runtime.startRun).not.toHaveBeenCalled();
+    expect(pump.start).not.toHaveBeenCalled();
+  });
+
+  it('rejects stable Family scope mismatch before begin or transport', async () => {
+    const repository = familyRepository();
+    repository.prepareRun.mockResolvedValueOnce({
+      ...familyPreparedRun(),
+      family: { ...familyPreparedRun().family, familyRef: 'family:other' },
+    });
+    const transport = { invoke: vi.fn(), recover: vi.fn() };
+    const service = new SessionService(
+      repository as unknown as ControlPlaneRepository,
+      { startRun: vi.fn() } as unknown as RuntimeAdapter,
+      pump,
+      transport,
+    );
+
+    await expect(service.startRun(familyRequest)).rejects.toMatchObject({
+      code: 'runtime_operation_failed',
+    });
+    expect(repository.beginFamilyDispatch).not.toHaveBeenCalled();
+    expect(repository.getFamilyDispatchFacts).not.toHaveBeenCalled();
+    expect(transport.invoke).not.toHaveBeenCalled();
+    expect(transport.recover).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      status: {
+        protocolVersion: 1 as const,
+        invocationRef: 'invocation:family-run',
+        correlationRef: 'correlation:family-run',
+        scope: {
+          serviceRef: 'service:canvas', product: 'canvas' as const,
+          actorContextRef: familyAuthority.actorContextRef,
+          familyRef: familyAuthority.familyRef, personRef: familyAuthority.personRef,
+          agentRef: 'agent:family-run', localSessionRef: `local-session:${ids.sessionId}`,
+        },
+        status: 'accepted' as const,
+        leaseExpiresAt: '2026-08-29T06:00:10.000Z', retryAfter: 10,
+      },
+      expected: 'reconciling',
+    },
+    {
+      status: {
+        protocolVersion: 1 as const,
+        invocationRef: 'invocation:family-run', correlationRef: 'correlation:family-run',
+        scope: {
+          serviceRef: 'service:canvas', product: 'canvas' as const,
+          actorContextRef: familyAuthority.actorContextRef,
+          familyRef: familyAuthority.familyRef, personRef: familyAuthority.personRef,
+          agentRef: 'agent:family-run', localSessionRef: `local-session:${ids.sessionId}`,
+        },
+        status: 'failed' as const, completedAt: '2026-08-29T06:00:03.000Z',
+        errorCode: 'AGENT_UNAVAILABLE',
+      },
+      expected: 'failed',
+    },
+    { status: { status: 'not_found' as const }, expected: 'reconciling' },
+  ])('recovers an already dispatching Family Run without begin or invoke', async ({
+    status,
+    expected,
+  }) => {
+    const repository = familyRepository();
+    repository.prepareRun.mockResolvedValueOnce({
+      ...familyPreparedRun(),
+      phase: 'runtime_dispatched',
+      status: 'running',
+    });
+    repository.reconcileFamilyRun.mockResolvedValueOnce({
+      runId: familyPreparedRun().runId,
+      state: expected,
+    });
+    const transport = {
+      invoke: vi.fn(),
+      recover: vi.fn().mockResolvedValue(status),
+    };
+    const service = new SessionService(
+      repository as unknown as ControlPlaneRepository,
+      { startRun: vi.fn() } as unknown as RuntimeAdapter,
+      pump,
+      transport,
+    );
+
+    if(status.status === 'not_found') {
+      await expect(service.startRun(familyRequest)).rejects.toMatchObject({code:'family_result_uncertain'});
+      expect(repository.reconcileFamilyRun).not.toHaveBeenCalled();
+    } else await expect(service.startRun(familyRequest)).resolves.toEqual({runId:familyPreparedRun().runId,status:expected});
+    expect(repository.beginFamilyDispatch).not.toHaveBeenCalled();
+    expect(repository.getFamilyDispatchFacts).toHaveBeenCalledOnce();
+    expect(transport.invoke).not.toHaveBeenCalled();
+    expect(transport.recover).toHaveBeenCalledWith({
+      context: expect.objectContaining({ actorContextRef: familyAuthority.actorContextRef }),
+      dispatch: familyDispatchFacts(),
+    });
+  });
+
+  it('leaves dispatching durable state unchanged when invoke and recover are unavailable', async () => {
+    const repository = familyRepository();
+    const transport = {
+      invoke: vi.fn().mockRejectedValue(new Error('network uncertain')),
+      recover: vi.fn().mockRejectedValue(new Error('recovery unavailable')),
+    };
+    const service = new SessionService(
+      repository as unknown as ControlPlaneRepository,
+      { startRun: vi.fn() } as unknown as RuntimeAdapter,
+      pump,
+      transport,
+    );
+
+    await expect(service.startRun(familyRequest)).rejects.toMatchObject({
+      code: 'family_result_uncertain',
+      message: 'Family Run result remains uncertain',
+    });
+    expect(repository.beginFamilyDispatch).toHaveBeenCalledOnce();
+    expect(transport.invoke).toHaveBeenCalledOnce();
+    expect(transport.recover).toHaveBeenCalledOnce();
+    expect(repository.finalizeFamilyRun).not.toHaveBeenCalled();
+    expect(repository.reconcileFamilyRun).not.toHaveBeenCalled();
+  });
+
+  const confirmedRetry = {
+    actor,
+    runId: familyPreparedRun().runId,
+    confirmSameRequest: true,
+    family: familyAuthority,
+  };
+
+  it('requires explicit confirmation before loading durable retry facts', async () => {
+    const repository = familyRepository(0);
+    const transport = { invoke: vi.fn(), recover: vi.fn() };
+    const service = new SessionService(
+      repository as unknown as ControlPlaneRepository,
+      { startRun: vi.fn() } as unknown as RuntimeAdapter,
+      pump,
+      transport,
+    );
+
+    await expect(service.retryFamilyRunAfterNoRecord({
+      ...confirmedRetry,
+      confirmSameRequest: false,
+    })).rejects.toMatchObject({ code: 'family_retry_not_available' });
+    expect(repository.getFamilyDispatchFacts).not.toHaveBeenCalled();
+    expect(transport.recover).not.toHaveBeenCalled();
+    expect(transport.invoke).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['before', '2026-08-29T06:02:34.999Z'],
+    ['equal', '2026-08-29T06:02:35.000Z'],
+  ])('rejects confirmed retry %s the strict uncertain window with POST zero', async (
+    _name,
+    now,
+  ) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    try {
+      const repository = familyRepository(0);
+      const transport = { invoke: vi.fn(), recover: vi.fn() };
+      const service = new SessionService(
+        repository as unknown as ControlPlaneRepository,
+        { startRun: vi.fn() } as unknown as RuntimeAdapter,
+        pump,
+        transport,
+      );
+      await expect(service.retryFamilyRunAfterNoRecord(confirmedRetry))
+        .rejects.toMatchObject({ code: 'family_retry_not_available' });
+      expect(repository.getFamilyDispatchFacts).toHaveBeenCalledOnce();
+      expect(transport.recover).not.toHaveBeenCalled();
+      expect(transport.invoke).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [{
+      protocolVersion: 1 as const,
+      invocationRef: 'invocation:family-run',
+      correlationRef: 'correlation:family-run',
+      scope: {
+        serviceRef: 'service:canvas', product: 'canvas' as const,
+        actorContextRef: familyAuthority.actorContextRef,
+        familyRef: familyAuthority.familyRef, personRef: familyAuthority.personRef,
+        agentRef: 'agent:family-run', localSessionRef: `local-session:${ids.sessionId}`,
+      },
+      status: 'accepted' as const,
+      leaseExpiresAt: '2026-08-29T06:03:00.000Z', retryAfter: 1,
+    }, 'reconciling'],
+    [{
+      protocolVersion: 1 as const,
+      invocationRef: 'invocation:family-run',
+      correlationRef: 'correlation:family-run',
+      scope: {
+        serviceRef: 'service:canvas', product: 'canvas' as const,
+        actorContextRef: familyAuthority.actorContextRef,
+        familyRef: familyAuthority.familyRef, personRef: familyAuthority.personRef,
+        agentRef: 'agent:family-run', localSessionRef: `local-session:${ids.sessionId}`,
+      },
+      status: 'succeeded' as const,
+      externalSessionRef: 'external-session:recovered',
+      completedAt: '2026-08-29T06:03:00.000Z', outputAvailable: false as const,
+    }, 'result_unavailable'],
+    [{
+      protocolVersion: 1 as const,
+      invocationRef: 'invocation:family-run',
+      correlationRef: 'correlation:family-run',
+      scope: {
+        serviceRef: 'service:canvas', product: 'canvas' as const,
+        actorContextRef: familyAuthority.actorContextRef,
+        familyRef: familyAuthority.familyRef, personRef: familyAuthority.personRef,
+        agentRef: 'agent:family-run', localSessionRef: `local-session:${ids.sessionId}`,
+      },
+      status: 'failed' as const,
+      completedAt: '2026-08-29T06:03:00.000Z', errorCode: 'AGENT_UNAVAILABLE',
+    }, 'failed'],
+  ] as const)('reconciles current %s without retry POST', async (status, expected) => {
+    vi.useFakeTimers();
+    vi.setSystemTime('2026-08-29T06:02:35.001Z');
+    try {
+      const repository = familyRepository(0);
+      repository.reconcileFamilyRun.mockResolvedValueOnce({
+        runId: familyPreparedRun().runId,
+        state: expected,
+      });
+      const transport = {
+        recover: vi.fn().mockResolvedValue(status),
+        invoke: vi.fn(),
+      };
+      const service = new SessionService(
+        repository as unknown as ControlPlaneRepository,
+        { startRun: vi.fn() } as unknown as RuntimeAdapter,
+        pump,
+        transport,
+      );
+      await expect(service.retryFamilyRunAfterNoRecord(confirmedRetry)).resolves.toEqual({
+        runId: familyPreparedRun().runId,
+        status: expected,
+      });
+      expect(transport.recover).toHaveBeenCalledOnce();
+      expect(transport.invoke).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['live', 'existing'] as const)(
+    'invokes the exact persisted same-ref request once after confirmed not-found (%s)',
+    async (outcomeKind) => {
+      vi.useFakeTimers();
+      vi.setSystemTime('2026-08-29T06:02:35.001Z');
+      try {
+        const repository = familyRepository(0);
+        const liveResponse = {
+          protocolVersion: 1 as const,
+          scope: {
+            serviceRef: 'service:canvas', product: 'canvas' as const,
+            actorContextRef: familyAuthority.actorContextRef,
+            familyRef: familyAuthority.familyRef, personRef: familyAuthority.personRef,
+            agentRef: 'agent:family-run', localSessionRef: `local-session:${ids.sessionId}`,
+          },
+          correlationRef: 'correlation:family-run',
+          result: {
+            protocolVersion: 1 as const,
+            invocationRef: 'invocation:family-run',
+            correlationRef: 'correlation:family-run',
+            status: 'succeeded' as const,
+            output: 'Family answer',
+            completedAt: '2026-08-29T06:03:00.000Z',
+            externalSessionRef: 'external-session:family-run',
+          },
+        };
+        const existingStatus = {
+          protocolVersion: 1 as const,
+          invocationRef: 'invocation:family-run',
+          correlationRef: 'correlation:family-run',
+          scope: liveResponse.scope,
+          status: 'succeeded' as const,
+          externalSessionRef: 'external-session:family-run',
+          completedAt: '2026-08-29T06:03:00.000Z',
+          outputAvailable: false as const,
+        };
+        const transport = {
+          recover: vi.fn().mockResolvedValue({ status: 'not_found' }),
+          invoke: vi.fn().mockResolvedValue(
+            outcomeKind === 'live'
+              ? { kind: 'live', response: liveResponse }
+              : { kind: 'existing', status: existingStatus },
+          ),
+        };
+        if (outcomeKind === 'existing') {
+          repository.reconcileFamilyRun.mockResolvedValueOnce({
+            runId: familyPreparedRun().runId,
+            state: 'result_unavailable',
+          });
+        }
+        const service = new SessionService(
+          repository as unknown as ControlPlaneRepository,
+          { startRun: vi.fn() } as unknown as RuntimeAdapter,
+          pump,
+          transport,
+        );
+        await expect(service.retryFamilyRunAfterNoRecord(confirmedRetry)).resolves.toEqual({
+          runId: familyPreparedRun().runId,
+          status: outcomeKind === 'live' ? 'succeeded' : 'result_unavailable',
+        });
+        expect(transport.recover).toHaveBeenCalledOnce();
+        expect(transport.invoke).toHaveBeenCalledExactlyOnceWith({
+          context: expect.objectContaining({
+            actorContextRef: familyAuthority.actorContextRef,
+          }),
+          dispatch: familyDispatchFacts(0),
+        });
+        expect(
+          outcomeKind === 'live'
+            ? repository.finalizeFamilyRun
+            : repository.reconcileFamilyRun,
+        ).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('rejects live scope drift before recover or retry POST', async () => {
+    const repository = familyRepository(0);
+    const transport = { invoke: vi.fn(), recover: vi.fn() };
+    const service = new SessionService(
+      repository as unknown as ControlPlaneRepository,
+      { startRun: vi.fn() } as unknown as RuntimeAdapter,
+      pump,
+      transport,
+    );
+    await expect(service.retryFamilyRunAfterNoRecord({
+      ...confirmedRetry,
+      family: { ...familyAuthority, familyRef: 'family:drift' },
+    })).rejects.toMatchObject({ code: 'family_retry_not_available' });
+    expect(transport.recover).not.toHaveBeenCalled();
+    expect(transport.invoke).not.toHaveBeenCalled();
+  });
+
+  it('coalesces concurrent confirmed retry within one service instance', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime('2026-08-29T06:02:35.001Z');
+    try {
+      const repository = familyRepository(0);
+      const transport = {
+        recover: vi.fn().mockResolvedValue({ status: 'not_found' }),
+        invoke: vi.fn().mockResolvedValue({
+          kind: 'live',
+          response: {
+            protocolVersion: 1,
+            scope: {
+              serviceRef: 'service:canvas', product: 'canvas',
+              actorContextRef: familyAuthority.actorContextRef,
+              familyRef: familyAuthority.familyRef, personRef: familyAuthority.personRef,
+              agentRef: 'agent:family-run', localSessionRef: `local-session:${ids.sessionId}`,
+            },
+            correlationRef: 'correlation:family-run',
+            result: {
+              protocolVersion: 1,
+              invocationRef: 'invocation:family-run',
+              correlationRef: 'correlation:family-run',
+              status: 'succeeded', output: 'Family answer',
+              completedAt: '2026-08-29T06:03:00.000Z',
+              externalSessionRef: 'external-session:family-run',
+            },
+          },
+        }),
+      };
+      const service = new SessionService(
+        repository as unknown as ControlPlaneRepository,
+        { startRun: vi.fn() } as unknown as RuntimeAdapter,
+        pump,
+        transport,
+      );
+      const [first, concurrent] = await Promise.all([
+        service.retryFamilyRunAfterNoRecord(confirmedRetry),
+        service.retryFamilyRunAfterNoRecord({ ...confirmedRetry }),
+      ]);
+      expect(concurrent).toEqual(first);
+      expect(transport.recover).toHaveBeenCalledOnce();
+      expect(transport.invoke).toHaveBeenCalledOnce();
+      expect(repository.finalizeFamilyRun).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('authorizes every caller before joining an active confirmed retry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime('2026-08-29T06:02:35.001Z');
+    try {
+      const repository = familyRepository(0);
+      repository.getFamilyDispatchFacts.mockImplementation(async (input) => {
+        if (input.actor.accountId !== actor.accountId) throw new Error('unauthorized');
+        return familyDispatchFacts(0);
+      });
+      let releaseRecovery!: (value: unknown) => void;
+      const transport = {
+        recover: vi.fn().mockImplementation(() => new Promise((resolve) => {
+          releaseRecovery = resolve;
+        })),
+        invoke: vi.fn(),
+      };
+      const service = new SessionService(
+        repository as unknown as ControlPlaneRepository,
+        { startRun: vi.fn() } as unknown as RuntimeAdapter,
+        pump,
+        transport,
+      );
+      const authorized = service.retryFamilyRunAfterNoRecord(confirmedRetry);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(transport.recover).toHaveBeenCalledOnce();
+      await expect(service.retryFamilyRunAfterNoRecord({
+        ...confirmedRetry,
+        actor: { ...actor, accountId: '99999999-9999-4999-8999-999999999999' },
+      })).rejects.toMatchObject({ code: 'family_retry_not_available' });
+      expect(transport.recover).toHaveBeenCalledOnce();
+      expect(transport.invoke).not.toHaveBeenCalled();
+      releaseRecovery({
+        protocolVersion: 1,
+        invocationRef: 'invocation:family-run',
+        correlationRef: 'correlation:family-run',
+        scope: {
+          serviceRef: 'service:canvas', product: 'canvas',
+          actorContextRef: familyAuthority.actorContextRef,
+          familyRef: familyAuthority.familyRef, personRef: familyAuthority.personRef,
+          agentRef: 'agent:family-run', localSessionRef: `local-session:${ids.sessionId}`,
+        },
+        status: 'accepted',
+        leaseExpiresAt: '2026-08-29T06:03:00.000Z', retryAfter: 1,
+      });
+      await authorized;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 function preparedRun() {
   return {
     commandReceiptId: ids.receiptId,
@@ -756,6 +1487,7 @@ function preparedRun() {
 
 function createRunRepository() {
   return {
+    getRunRuntimeContext: vi.fn().mockResolvedValue({}),
     prepareRun: vi.fn().mockResolvedValue(preparedRun()),
     beginRuntimeDispatch: vi.fn().mockResolvedValue({
       phase: 'runtime_dispatched',
@@ -1590,11 +2322,86 @@ describe('SessionService persisted reads', () => {
       sourceRuntimeEventKey: 'runtime-event-private',
     }],
     activeRun: null,
+    gaps: [],
+    familySession: false,
+    familyRunState: null,
     runtimeRef: {
       externalSessionRef: 'fake-session-1',
       status: 'active' as const,
     },
   };
+
+  it('returns persisted Family gaps and fixed result-uncertain state without Runtime probing', async () => {
+    const repository = {
+      loadSessionSnapshot: vi.fn().mockResolvedValue({
+        ...sessionSnapshot,
+        runtimeRef: null,
+        familySession: true,
+        gaps: [{
+          kind: 'family_result_unavailable' as const,
+          runId,
+          createdAt: '2026-08-29T00:00:00.000Z',
+        }],
+        familyRunState: { kind: 'result_uncertain' as const, runId },
+      }),
+      getSessionRuntimeContext: vi.fn(),
+      markRuntimeSessionUnavailable: vi.fn(),
+    };
+    const runtime = { loadSession: vi.fn() };
+    const service = new SessionService(
+      repository as unknown as ControlPlaneRepository,
+      runtime as unknown as RuntimeAdapter,
+      pump,
+    );
+
+    await expect(service.getSessionTranscript({
+      actor,
+      sessionId: ids.sessionId,
+    })).resolves.toMatchObject({
+      gaps: [{
+        kind: 'family_result_unavailable',
+        runId,
+        createdAt: '2026-08-29T00:00:00.000Z',
+      }],
+      reconciliationState: {
+        kind: 'family-result-uncertain',
+      },
+      runtimeAvailability: 'available',
+    });
+    expect(repository.getSessionRuntimeContext).not.toHaveBeenCalled();
+    expect(runtime.loadSession).not.toHaveBeenCalled();
+  });
+
+  it('publishes confirmed Family retry availability without Runtime probing', async () => {
+    const repository = {
+      loadSessionSnapshot: vi.fn().mockResolvedValue({
+        ...sessionSnapshot,
+        runtimeRef: null,
+        familySession: true,
+        familyRunState: { kind: 'retry_available' as const, runId },
+        activeRun: { runId, status: 'reconciling' as const },
+      }),
+      getSessionRuntimeContext: vi.fn(),
+      markRuntimeSessionUnavailable: vi.fn(),
+    };
+    const runtime = { loadSession: vi.fn() };
+    const service = new SessionService(
+      repository as unknown as ControlPlaneRepository,
+      runtime as unknown as RuntimeAdapter,
+      pump,
+    );
+    await expect(service.getSessionTranscript({
+      actor,
+      sessionId: ids.sessionId,
+    })).resolves.toMatchObject({
+      activeRun: { runId, status: 'reconciling' },
+      reconciliationState: {
+        kind: 'family-retry-available',
+      },
+    });
+    expect(repository.getSessionRuntimeContext).not.toHaveBeenCalled();
+    expect(runtime.loadSession).not.toHaveBeenCalled();
+  });
 
   it('reads Run status before events and strips Runtime refs, keys, and raw failures', async () => {
     const repository = {
@@ -1831,6 +2638,7 @@ describe('SessionService persisted reads', () => {
         },
         status: 'completed',
       }],
+      gaps: [],
       activeRun: null,
       reconciliationState: null,
       runtimeAvailability: 'available',

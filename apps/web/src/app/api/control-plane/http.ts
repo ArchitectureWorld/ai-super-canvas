@@ -9,6 +9,10 @@ import {
   RunStateConflictError,
 } from '@ai-super-canvas/db';
 import type { z } from 'zod';
+import {
+  FamilyAccountProjectionRequiredError,
+  FamilyActorContextError,
+} from '@/server/family-actor-context';
 
 export class HttpError extends Error {
   constructor(
@@ -161,6 +165,25 @@ export function errorResponse(
   reason: unknown,
   logger: SafeErrorLogger = defaultLogger,
 ): Response {
+  if (reason instanceof FamilyActorContextError) {
+    return noStoreJson(
+      errorBody(
+        'FAMILY_CONTEXT_INVALID',
+        'Family authentication is required',
+      ),
+      { status: 401 },
+    );
+  }
+  if (reason instanceof FamilyAccountProjectionRequiredError) {
+    return noStoreJson(
+      errorBody(
+        'FAMILY_ACCOUNT_PROJECTION_REQUIRED',
+        'Family account projection is not ready',
+        true,
+      ),
+      { status: 503 },
+    );
+  }
   if (reason instanceof HttpError) {
     return noStoreJson(errorBody(reason.code, reason.message, reason.retryable), {
       status: reason.status,

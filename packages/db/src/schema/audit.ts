@@ -110,6 +110,7 @@ export const commandReceipts = pgTable(
       table.workflowId,
       table.commandKey,
     ),
+    unique('command_receipts_id_result_unique').on(table.id, table.resultId),
   ],
 );
 

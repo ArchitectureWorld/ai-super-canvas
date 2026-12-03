@@ -2,7 +2,9 @@ export type ControlPlaneApplicationErrorCode =
   | 'command_persistence_unconfirmed'
   | 'command_requires_reconciliation'
   | 'runtime_operation_failed'
-  | 'runtime_session_unavailable';
+  | 'runtime_session_unavailable'
+  | 'family_result_uncertain'
+  | 'family_retry_not_available';
 
 export class ControlPlaneApplicationError extends Error {
   constructor(
@@ -65,5 +67,24 @@ export function runtimeSessionUnavailable(
     false,
     commandReceiptId,
     { cause },
+  );
+}
+
+export function familyResultUncertain(
+  commandReceiptId: string,
+): ControlPlaneApplicationError {
+  return new ControlPlaneApplicationError(
+    'family_result_uncertain',
+    'Family Run result remains uncertain',
+    false,
+    commandReceiptId,
+  );
+}
+
+export function familyRetryNotAvailable(): ControlPlaneApplicationError {
+  return new ControlPlaneApplicationError(
+    'family_retry_not_available',
+    'Confirmed Family retry is not available',
+    false,
   );
 }

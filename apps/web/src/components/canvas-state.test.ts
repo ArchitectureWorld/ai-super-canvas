@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
+  fitCanvasViewport,
   composerTargetLabel,
   createCanvasWheelZoomIntent,
   initialCanvasLayout,
@@ -14,6 +18,88 @@ import {
 } from './canvas-state';
 
 describe('canvas interaction state', () => {
+  const readRoutePages = (directory: string): string => readdirSync(
+    directory,
+    { withFileTypes: true },
+  ).map((entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return readRoutePages(path);
+    return entry.name === 'page.tsx' ? readFileSync(path, 'utf8') : '';
+  }).join('\n');
+  const appDirectory = join(dirname(fileURLToPath(import.meta.url)), '..', 'app');
+  const routePageSource = readRoutePages(appDirectory);
+  const legacyPageSource = readFileSync(
+    join(appDirectory, 'legacy-prototype', 'page.tsx'),
+    'utf8',
+  );
+  const entrySource = readFileSync(
+    new URL('./server-session-entry.tsx', import.meta.url),
+    'utf8',
+  );
+  const workspaceSource = readFileSync(
+    new URL('./server-session-workspace.tsx', import.meta.url),
+    'utf8',
+  );
+  const clientSource = readFileSync(
+    new URL('../lib/control-plane-client.ts', import.meta.url),
+    'utf8',
+  );
+  const stylesSource = readFileSync(
+    new URL('./server-session-workspace.module.css', import.meta.url),
+    'utf8',
+  );
+
+  it('keeps administration in its restricted entry and exposes no allocation/runtime controls', () => {
+    expect(entrySource).toContain('管理入口不会通过产品站公开');
+    expect(entrySource).not.toContain('https://gateway-host.tail000000.ts.net:8793/admin/');
+    const productionSurface = `${entrySource}\n${workspaceSource}\n${clientSource}\n${routePageSource}`;
+    expect(productionSurface).not.toMatch(
+      /bootstrapLocalAlpha|createRootSession|agentBindingId|workflowId|mountAgent|unmountAgent|setDefaultAgent|approveAgent|revokeAgent|setSessionModel|setSessionToolPolicy|forkSession|exportSnapshot|restoreSnapshot|listSessions/,
+    );
+  });
+
+  it('keeps the legacy prototype test/development-only before loading its controls', () => {
+    expect(legacyPageSource).toMatch(/NODE_ENV.*production|NODE_ENV.*development/);
+    expect(legacyPageSource).toContain('notFound()');
+    expect(legacyPageSource.indexOf('notFound()')).toBeLessThan(
+      legacyPageSource.indexOf("import('@ai-super-canvas/ai')"),
+    );
+    expect(legacyPageSource).not.toMatch(/^import .*WorkspacePrototype/m);
+    expect(legacyPageSource).not.toMatch(/^import .*getModelCatalog/m);
+  });
+
+  it('renders text and accessible recovery controls without internal technical labels', () => {
+    expect(`${entrySource}\n${workspaceSource}`).toMatch(/role="alert"/);
+    expect(`${entrySource}\n${workspaceSource}`).toMatch(/aria-live="polite"/);
+    expect(`${entrySource}\n${workspaceSource}`).not.toMatch(
+      /POSTGRESQL|DETERMINISTIC RUNTIME|SERVER SESSION|HTTP|SQL|Profile|Provider|shortSessionId/,
+    );
+    expect(stylesSource).toMatch(/min-height:\s*44px/);
+    expect(stylesSource).toMatch(/@media \(max-width: 420px\)/);
+  });
+
+  it('renders safe Family identity and separates historical gap copy from current blocking', () => {
+    expect(entrySource).toMatch(/personDisplayName/);
+    expect(entrySource).toMatch(/familyDisplayName/);
+    expect(entrySource).toMatch(/familyRole/);
+    expect(workspaceSource).toContain(
+      '回复未恢复，但外部 Agent 会话可在 Family AI 继续',
+    );
+    expect(workspaceSource).not.toMatch(/gaps\.length\s*\|\|/);
+    expect(workspaceSource.match(/describeFamilySessionAvailability/g)?.length ?? 0)
+      .toBeGreaterThanOrEqual(5);
+    expect(workspaceSource).not.toMatch(
+      /result_unavailable[\s\S]{0,240}setStatus\('上次结果仍不确定'\)/,
+    );
+  });
+
+  it('exposes confirmed same-request retry only for retry-available state', () => {
+    expect(workspaceSource).toContain('family-retry-available');
+    expect(workspaceSource).toContain('确认重试同一请求');
+    expect(workspaceSource).toContain('retryFamilyRun({ runId: retryRunId })');
+    expect(workspaceSource).not.toMatch(/retryFamilyRun\([\s\S]{0,160}(prompt|content):/);
+  });
+
   it('selects the trunk by default instead of exposing a branch Composer', () => {
     expect(initialCanvasLayout().selectedNodeId).toBe('trunk');
   });
@@ -45,7 +131,7 @@ describe('canvas interaction state', () => {
 
   it('clamps canvas zoom to a usable desktop range', () => {
     expect(zoomCanvas(initialCanvasLayout(), 10).viewport.zoom).toBe(1.45);
-    expect(zoomCanvas(initialCanvasLayout(), -10).viewport.zoom).toBe(0.55);
+    expect(zoomCanvas(initialCanvasLayout(), -10).viewport.zoom).toBe(0.05);
   });
 
   it('returns zero when a wheel event has no vertical movement', () => {
@@ -119,7 +205,7 @@ describe('canvas interaction state', () => {
 
   it.each([
     { zoom: 1.45, delta: 1 },
-    { zoom: 0.55, delta: -1 },
+    { zoom: 0.05, delta: -1 },
   ])('does not move the viewport when zoom stays clamped at $zoom', ({ zoom, delta }) => {
     const initial = {
       ...initialCanvasLayout(),
@@ -188,4 +274,14 @@ describe('canvas interaction state', () => {
 
     expect(pruneCanvasNodeModels(initial, { models: ['deepseek-chat'] })).toBe(initial);
   });
+});
+
+describe('fit canvas to the actual visible viewport',()=>{
+ it('keeps moved nodes and models while centering all bounds inside the usable stage',()=>{
+  const state={...initialCanvasLayout(),positions:{trunk:{x:900,y:700,pinned:true}},modelByNodeId:{branch:'chosen'},selectedNodeId:'branch'};
+  const next=fitCanvasViewport(state,[{x:900,y:700,width:350,height:360},{x:1320,y:450,width:320,height:210}],{width:980,height:560});
+  expect(next.positions).toEqual(state.positions);expect(next.modelByNodeId).toEqual(state.modelByNodeId);expect(next.selectedNodeId).toBe('branch');
+  for(const node of [{x:900,y:700,width:350,height:360},{x:1320,y:450,width:320,height:210}]){expect(next.viewport.x+node.x*next.viewport.zoom).toBeGreaterThanOrEqual(64);expect(next.viewport.y+node.y*next.viewport.zoom).toBeGreaterThanOrEqual(64);expect(next.viewport.x+(node.x+node.width)*next.viewport.zoom).toBeLessThanOrEqual(980-64);expect(next.viewport.y+(node.y+node.height)*next.viewport.zoom).toBeLessThanOrEqual(560-64);}
+ });
+ it('fits a narrow viewport without upscaling a single node or mutating saved positions',()=>{const state=initialCanvasLayout();const next=fitCanvasViewport(state,[{x:80,y:160,width:350,height:360}],{width:390,height:550});expect(next.viewport.zoom).toBeLessThan(1);expect(next.viewport.x+80*next.viewport.zoom).toBeGreaterThanOrEqual(24);expect(next.viewport.x+430*next.viewport.zoom).toBeLessThanOrEqual(390-24);expect(fitCanvasViewport(state,[],{width:1000,height:700})).toEqual(state);});
 });

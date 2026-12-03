@@ -1,0 +1,6 @@
+import{expect,it}from'vitest';import{matchesFamilyAccountIdentity}from'./family-account-identity';
+const who={familyRef:'family:a',personRef:'person:p'};const legacy={authSubject:JSON.stringify(who),familyRef:null,personRef:null};const formal={authSubject:'family-person:person:p',familyRef:'family:a',personRef:'person:p'};
+it('recognizes both persisted representations of the same exact Family identity',()=>{expect(matchesFamilyAccountIdentity(legacy,who)).toBe(true);expect(matchesFamilyAccountIdentity(formal,who)).toBe(true)});
+it.each([{...formal,familyRef:'family:b'},{...formal,personRef:'person:q'},{...formal,authSubject:'family-person:person:q'},{...formal,familyRef:null},{...formal,personRef:null},{...legacy,familyRef:'family:b'},{...legacy,personRef:'person:q'},{...legacy,authSubject:JSON.stringify({familyRef:'family:b',personRef:who.personRef})}])('rejects conflicting or unbound account projections %#',row=>expect(matchesFamilyAccountIdentity(row,who)).toBe(false));
+
+it('ignores display/context metadata without expanding identity',()=>{const live={...who,personDisplayName:'Name',actorContextRef:'actor-context:test'};expect(matchesFamilyAccountIdentity(legacy,live)).toBe(true);expect(matchesFamilyAccountIdentity(formal,live)).toBe(true)});

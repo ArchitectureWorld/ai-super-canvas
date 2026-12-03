@@ -1,0 +1,40 @@
+import {GraphRenderBatch} from './graph-render-batch';
+import {geometryGrid,type Shape,type Quaternion} from './graph-motion';
+interface Disposable {dispose:()=>void}
+interface Geometry extends Disposable {parameters:{widthSegments:number;heightSegments:number};clone:()=>Geometry;getAttribute:(name:string)=>{count:number;setXYZ:(index:number,x:number,y:number,z:number)=>void;needsUpdate:boolean};setIndex:(indices:number[])=>void;computeVertexNormals:()=>void;computeBoundingSphere:()=>void}
+interface Material extends Disposable {clone:()=>Material;color:{copy:(color:unknown)=>void};emissive:{copy:(color:unknown)=>void};emissiveIntensity:number;wireframe:boolean;opacity:number;transparent:boolean;depthWrite:boolean;polygonOffset:boolean;polygonOffsetFactor:number;polygonOffsetUnits:number}
+export interface MotionMesh {geometry:Geometry;material:Material;name:string;position:{set:(x:number,y:number,z:number)=>void};quaternion:{set:(x:number,y:number,z:number,w:number)=>void};scale:{set:(x:number,y:number,z:number)=>void};clone:(recursive?:boolean)=>MotionMesh;add:(child:MotionMesh)=>void;remove:(child:MotionMesh)=>void}
+export interface MotionScene {add:(mesh:MotionMesh)=>void;remove:(mesh:MotionMesh)=>void}
+interface Record {sourceId?:string;shape:Shape;geometry:Geometry;material:Material;borrowedGeometry:Geometry;borrowedMaterial:Material;detail:MotionMesh;point:MotionMesh}
+// All allocations are clones of public callback objects. No constructor/global
+// THREE lookup, no edits to the pinned bundle or borrowed geometry/material.
+export class MotionMeshes {
+ private batch:GraphRenderBatch|undefined;private registeredContainers=false;private linkSources=new Map<string,object>();private linkObjects=new WeakMap<object,{geometry:unknown;material:unknown;sourceId:string}>();
+ private resources=new Set<Disposable>();private records=new Map<MotionMesh,Record>();private containers:MotionMesh[]=[];
+ constructor(private scene:MotionScene){}
+ private own<T extends Disposable>(resource:T):T{const original=resource.dispose.bind(resource);let disposed=false;resource.dispose=()=>{if(disposed)return;disposed=true;this.resources.delete(resource);original();};this.resources.add(resource);return resource;}
+ private geometry(template:Geometry,shape:Shape,radius?:number){const geometry=this.own(template.clone());const {widthSegments:width,heightSegments:height}=geometry.parameters;const grid=geometryGrid(shape,width,height,radius),positions=geometry.getAttribute('position');if(positions.count!==grid.positions.length/3)throw new Error('GEOMETRY_GRID_UNAVAILABLE');for(let i=0;i<positions.count;i++)positions.setXYZ(i,grid.positions[i*3],grid.positions[i*3+1],grid.positions[i*3+2]);positions.needsUpdate=true;geometry.setIndex(grid.indices);geometry.computeVertexNormals();geometry.computeBoundingSphere();return geometry;}
+ private material(template:Material,wireframe=false){const material=this.own(template.clone());material.wireframe=wireframe;material.transparent=wireframe;material.opacity=wireframe?.55:1;material.depthWrite=true;material.polygonOffset=!wireframe;material.polygonOffsetFactor=1;material.polygonOffsetUnits=1;return material;}
+ private release(mesh:MotionMesh,record:Record){this.batch?.unregister(mesh);this.batch?.unregister(record.detail);this.batch?.unregister(record.point);mesh.remove(record.detail);mesh.remove(record.point);if(mesh.geometry===record.geometry)mesh.geometry=record.borrowedGeometry;if(mesh.material===record.material)mesh.material=record.borrowedMaterial;record.geometry.dispose();record.material.dispose();record.detail.material.dispose();record.point.geometry.dispose();record.point.material.dispose();this.records.delete(mesh);}
+ update(mesh:MotionMesh,shape:Shape,glow:number,sourceId?:string){let record=this.records.get(mesh);
+  if(record&&(mesh.geometry!==record.geometry||mesh.material!==record.material||record.shape!==shape)){const geometry=mesh.geometry,material=mesh.material;this.release(mesh,record);mesh.geometry=geometry===record.geometry?record.borrowedGeometry:geometry;mesh.material=material===record.material?record.borrowedMaterial:material;record=undefined;}
+  if(!record){const borrowedGeometry=mesh.geometry,borrowedMaterial=mesh.material,geometry=this.geometry(borrowedGeometry,shape),material=this.material(borrowedMaterial);const detail=mesh.clone(false);detail.geometry=geometry;detail.material=this.material(borrowedMaterial,true);detail.position.set(0,0,0);detail.quaternion.set(0,0,0,1);detail.scale.set(1,1,1);detail.name='visual-surface-detail';const point=mesh.clone(false);point.name='visual-light-landmark';point.geometry=this.geometry(borrowedGeometry,'sphere',2);point.material=this.material(borrowedMaterial);const landmark=shape==='bar'?[0,4,0]:shape==='ring'?[18,0,0]:[10,0,0];point.position.set(landmark[0],landmark[1],landmark[2]);point.quaternion.set(0,0,0,1);point.scale.set(1,1,1);mesh.geometry=geometry;mesh.material=material;mesh.add(detail);mesh.add(point);record={shape,geometry,material,borrowedGeometry,borrowedMaterial,detail,point};this.records.set(mesh,record);}
+  record.detail.material.color.copy(record.material.color);record.point.material.color.copy(record.material.color);
+  record.material.emissive.copy(record.material.color);record.material.emissiveIntensity=glow;record.detail.material.emissive.copy(record.material.color);record.detail.material.emissiveIntensity=glow;record.point.material.emissive.copy(record.material.color);record.point.material.emissiveIntensity=1+glow;mesh.scale.set(1,1,1);
+  if(sourceId&&record.sourceId!==sourceId){this.batch??=new GraphRenderBatch(this.scene);for(const [proxy,role,palette] of [[mesh,'fact-body',shape],[record.detail,'fact-detail',shape],[record.point,'fact-landmark',undefined]] as const)this.batch.register(proxy,{role,sourceId,palette,ownedMaterial:true});record.sourceId=sourceId;}
+ }
+ containersAt(template:MotionMesh,root:Quaternion,tray:Quaternion,glow:number,density:number){if(!this.containers.length){for(const radius of [275,255]){const mesh=template.clone(false);mesh.name='visual-container-only';mesh.geometry=this.geometry(template.geometry,'ring',radius);mesh.material=this.material(template.material,true);mesh.material.opacity=.12;mesh.material.depthWrite=false;mesh.position.set(0,0,0);mesh.scale.set(1,1,1);this.scene.add(mesh);this.containers.push(mesh);}}
+  this.containers.forEach((mesh,index)=>{mesh.quaternion.set(...(index?tray:root));mesh.scale.set(1/density,1/density,1/density);mesh.material.color.copy(template.material.color);mesh.material.emissive.copy(mesh.material.color);mesh.material.emissiveIntensity=glow;if(!this.registeredContainers)this.batch?.register(mesh,{role:'visual-container',sourceId:index?'visual-container:tray':'visual-container:root',ownedMaterial:true});});if(this.batch)this.registeredContainers=true;
+ }
+ registerLink(mesh:unknown,sourceId:string){
+  if(typeof mesh!=='object'||mesh===null)return;
+  const object=mesh as {geometry?:unknown;material?:unknown},prior=this.linkObjects.get(object);
+  if(prior&&prior.sourceId!==sourceId&&this.linkSources.get(prior.sourceId)===object)this.linkSources.delete(prior.sourceId);
+  const previous=this.linkSources.get(sourceId);
+  if(previous&&previous!==object){this.batch?.unregister(previous);this.linkObjects.delete(previous);}
+  this.linkSources.set(sourceId,object);
+  if(prior&&prior.geometry===object.geometry&&prior.material===object.material&&prior.sourceId===sourceId)return;
+  this.batch??=new GraphRenderBatch(this.scene);this.batch.register(mesh,{role:'fact-link',sourceId,ownedMaterial:false});this.linkObjects.set(object,{geometry:object.geometry,material:object.material,sourceId});
+ }
+ clear(){this.batch?.dispose();this.batch=undefined;this.registeredContainers=false;this.linkSources.clear();this.linkObjects=new WeakMap();for(const [mesh,record] of this.records)this.release(mesh,record);for(const mesh of this.containers)this.scene.remove(mesh);this.containers=[];for(const resource of [...this.resources])resource.dispose();}
+}

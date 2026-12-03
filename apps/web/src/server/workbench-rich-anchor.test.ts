@@ -1,0 +1,19 @@
+import {expect,it} from 'vitest';
+import {makeWorkbenchHandler,type WorkbenchHandlerOptions} from './workbench-handlers';
+const workflowId='11111111-1111-4111-8111-111111111111',commandKey='22222222-2222-4222-8222-222222222222',sourceRevisionId='33333333-3333-4333-8333-333333333333';
+const origin='http://127.0.0.1:34000',exact='格😀';
+const table={kind:'table-cell',exact,proposalId:workflowId,artifactId:commandKey,artifactRevision:2,artifactHash:'a'.repeat(64),documentId:workflowId,documentRevision:2,blockId:'table-one',cellPath:{row:0,column:1}};
+const image={...table,kind:'image-region',blockId:'figure-one',cellPath:undefined,resourceHash:'b'.repeat(64),region:{x:.1,y:.2,width:.3,height:.4}};
+function request(body:unknown,requestOrigin=origin){return new Request(`${origin}/api/workbench`,{method:'POST',headers:{origin:requestOrigin,'content-type':'application/json',cookie:'family_ai_web_entry_session_ref=entry-session:fixture; family_ai_web_entry_token=fixture-token-long'},body:JSON.stringify(body)});}
+function setup(){let person='person:fixture';const seen:unknown[]=[];let changeOnBranch=false;
+ const family={session:async()=>({familyRef:'family:fixture',personRef:person,displayName:'Fixture',contextRef:'actor-context:fixture',expiresAt:'2099-01-01T00:00:00Z'}),entry:async()=>Response.json({})};
+ const actor={accountId:workflowId,authSubject:'trusted-subject'};
+ const repository={list:async()=>[],open:async()=>({id:workflowId,trunkRevisionId:sourceRevisionId,trunkText:`前${exact}后`,blocks:[]}) as never,actor:async()=>actor,reserve:async()=>({fresh:false,phase:'done',workRef:null,result:null})};
+ const execution={branch:async(_project:unknown,trusted:unknown,input:unknown)=>{seen.push({trusted,input});if(changeOnBranch)person='person:changed';return {sessionId:commandKey,private:'BRANCH_SECRET'};}} as NonNullable<WorkbenchHandlerOptions['execution']>;
+ return {seen,handler:makeWorkbenchHandler({publicOrigin:origin,family,repository:()=>repository,execution}),change:()=>{changeOnBranch=true;}};
+}
+const body={action:'branch',workflowId,commandKey,sourceRevisionId,start:1,end:3,exact,title:'Branch'};
+it.each([table,image])('passes a validated $kind selector to the existing branch runtime with trusted actor',async selector=>{const s=setup();const response=await s.handler(request({...body,selector}));expect(response.status).toBe(200);expect(s.seen).toEqual([{trusted:{accountId:workflowId,authSubject:'trusted-subject'},input:{...body,selector:JSON.parse(JSON.stringify(selector))}}]);expect(response.headers.get('cache-control')).toBe('no-store');});
+it('keeps legacy text branches and their exact Unicode/current revision guard',async()=>{const s=setup();expect((await s.handler(request(body))).status).toBe(200);for(const fields of [{start:0},{end:2},{sourceRevisionId:commandKey}])expect((await s.handler(request({...body,...fields,selector:table}))).status).toBe(409);expect(s.seen).toHaveLength(1);});
+it('rejects mismatched exact, untrusted identity, invalid geometry, and foreign origin before runtime',async()=>{const s=setup();for(const fields of [{selector:{...table,exact:'different'}},{selector:{...table,personRef:'person:foreign'}},{selector:{...table,cellPath:{row:-1,column:0}}},{selector:{...image,region:{x:.9,y:0,width:.2,height:.1}}},{selector:table,personRef:'person:foreign'},{selector:table,ownerAccountId:workflowId}])expect((await s.handler(request({...body,...fields}))).status).toBe(400);expect((await s.handler(request({...body,selector:table},'https://foreign.example'))).status).toBe(403);expect(s.seen).toHaveLength(0);});
+it('discards a rich branch late response after live identity changes',async()=>{const s=setup();s.change();const response=await s.handler(request({...body,selector:table}));expect(response.status).toBe(403);expect(await response.text()).not.toContain('BRANCH_SECRET');expect(s.seen).toHaveLength(1);});

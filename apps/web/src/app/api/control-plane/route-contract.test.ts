@@ -10,7 +10,7 @@ import {
   RunIdempotencyConflictError,
 } from '@ai-super-canvas/db';
 import type { ActorContext } from '@ai-super-canvas/core';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   makeBootstrapHandler,
@@ -26,6 +26,16 @@ import { GET as getTranscriptRoute } from './sessions/[sessionId]/transcript/rou
 vi.mock('@/server/control-plane', () => ({
   getControlPlane: vi.fn(),
   getLocalActorContext: vi.fn(),
+  resolveFamilyActorContext: vi.fn((repository, context) =>
+    repository.resolveFamilyAccount({
+      familyPersonRef: context.personRef,
+      familyRef: context.familyRef,
+      personDisplayName: context.personDisplayName,
+      familyDisplayName: context.familyDisplayName,
+      familyRole: context.familyRole,
+      contextVersion: context.contextVersion,
+      familyStatus: 'active',
+    })),
 }));
 
 const commandId = '550e8400-e29b-41d4-a716-446655440000';
@@ -47,6 +57,27 @@ function jsonRequest(body: unknown): Request {
     body: JSON.stringify(body),
   });
 }
+
+function familyHeaders(): HeadersInit {
+  return {
+    'Content-Type': 'application/json',
+    'x-canvas-federation-verified': '1',
+    'x-family-ai-context-ref': 'actor-context:control-plane-contract',
+    'x-family-ai-family-ref': 'family:control-plane-contract',
+    'x-family-ai-person-ref': 'person:control-plane-contract',
+    'x-family-ai-device-ref': 'device:control-plane-contract',
+    'x-family-ai-person-display-name-b64': '566h55CG5ZGY',
+    'x-family-ai-family-display-name-b64': '5rWL6K-V5a625bqt',
+    'x-family-ai-roles': 'owner,family_admin',
+    'x-family-ai-assignment-version': '9',
+    'x-family-ai-context-version': '3',
+    'x-family-ai-context-expires-at': '2099-01-01T00:00:00.000Z',
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function bootstrapService() {
   return {
@@ -95,6 +126,7 @@ function runService() {
         content: { unknown: [null, { deeply: 'preserved' }] },
         status: 'completed',
       }],
+      gaps: [],
       activeRun: { runId, status: 'running' as const },
       reconciliationState: {
         kind: 'run-reconciling' as const,
@@ -369,6 +401,7 @@ describe('persisted Run and transcript route contracts', () => {
         content: { unknown: [null, { deeply: 'preserved' }] },
         status: 'completed',
       }],
+      gaps: [],
       activeRun: { runId, status: 'running' },
       reconciliationState: { kind: 'run-reconciling', message: 'safe message' },
       runtimeAvailability: 'unavailable',
@@ -495,6 +528,38 @@ describe('persisted Run and transcript route contracts', () => {
 });
 
 describe('persisted Run Route composition contracts', () => {
+  it('retires production start Run before Family identity or composition loaders', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    controlPlaneLoader.mockReset().mockRejectedValue(new Error('must not load'));
+    actorLoader.mockReset().mockRejectedValue(new Error('must not load'));
+
+    const missing = await postStartRunRoute(
+      jsonRequest({ commandId, idempotencyKey: 'message-0001', content: 'hello' }),
+      { params: Promise.resolve({ sessionId }) },
+    );
+    expect(missing.status).toBe(404);
+
+    const service = runService();
+    const resolveFamilyAccount = vi.fn(async () => actor);
+    controlPlaneLoader.mockReset().mockResolvedValue({
+      service,
+      repository: { resolveFamilyAccount },
+    } as unknown as Awaited<ReturnType<typeof getControlPlane>>);
+    const verified = await postStartRunRoute(
+      new Request('http://canvas.test/api/control-plane', {
+        method: 'POST',
+        headers: familyHeaders(),
+        body: JSON.stringify({ commandId, idempotencyKey: 'message-0001', content: 'hello' }),
+      }),
+      { params: Promise.resolve({ sessionId }) },
+    );
+    expect(verified.status).toBe(404);
+    expect(resolveFamilyAccount).not.toHaveBeenCalled();
+    expect(service.startRun).not.toHaveBeenCalled();
+    expect(controlPlaneLoader).not.toHaveBeenCalled();
+    expect(actorLoader).not.toHaveBeenCalled();
+  });
+
   it('rejects invalid start Run params before starting either composition loader', async () => {
     controlPlaneLoader.mockReset().mockRejectedValue(new Error('must not load'));
     actorLoader.mockReset().mockRejectedValue(new Error('must not load'));

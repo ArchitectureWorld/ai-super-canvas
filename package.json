@@ -23,6 +23,8 @@
     "docker:down": "docker compose down",
     "docker:logs": "docker compose logs -f --tail=200",
     "test:integration:docker": "bash ./scripts/test-integration.sh"
+    ,"auth-bridge:build": "pnpm --filter @ai-super-canvas/federation-auth-bridge build"
+    ,"test:federation-auth-bridge-runtime": "node --test scripts/federation-auth-bridge-runtime.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

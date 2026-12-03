@@ -24,6 +24,7 @@ export function mapRuntimeEvent(event: RuntimeEvent): PersistableRunEvent {
       return {
         ...base,
         message: {
+          ...(event.canvasMessageId===undefined?{}:{canvasMessageId:event.canvasMessageId}),
           role: event.role,
           content: event.content,
           ...(event.externalMessageRef === undefined

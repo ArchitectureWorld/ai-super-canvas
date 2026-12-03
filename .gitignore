@@ -20,6 +20,8 @@ pnpm-debug.log*
 
 # Dependencies
 node_modules/
+# Local offline dependency links are also excluded.
+node_modules
 .venv/
 venv/
 __pycache__/

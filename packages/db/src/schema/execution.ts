@@ -15,7 +15,13 @@ import {
 } from 'drizzle-orm/pg-core';
 
 import { accounts, agentBindings, agents } from './identity';
-import { messageRole, runStatus, runtimeKind } from './enums';
+import {
+  familyInvocationState,
+  messageRole,
+  runStatus,
+  runtimeKind,
+  transcriptGapKind,
+} from './enums';
 import { sessionRuntimeRefs, sessions } from './workflows';
 
 export const modelCatalogEntries = pgTable(
@@ -151,12 +157,13 @@ export const runs = pgTable(
     triggerMessageId: uuid('trigger_message_id')
       .notNull()
       .references(() => messages.id),
+    previousRunId: uuid('previous_run_id'),
     idempotencyKey: text('idempotency_key').notNull(),
     status: runStatus('status').notNull().default('queued'),
     runtimeRunRef: text('runtime_run_ref'),
-    runtimeSessionRefId: uuid('runtime_session_ref_id').notNull(),
-    runtimeSessionExternalRef: text('runtime_session_external_ref').notNull(),
-    expectedHistoryDigest: text('expected_history_digest').notNull(),
+    runtimeSessionRefId: uuid('runtime_session_ref_id'),
+    runtimeSessionExternalRef: text('runtime_session_external_ref'),
+    expectedHistoryDigest: text('expected_history_digest'),
     runtimeBindingSnapshot: jsonb('runtime_binding_snapshot').notNull(),
     modelSnapshot: jsonb('model_snapshot').notNull(),
     toolPolicySnapshot: jsonb('tool_policy_snapshot').notNull(),
@@ -173,6 +180,19 @@ export const runs = pgTable(
       table.idempotencyKey,
     ),
     unique('runs_session_id_unique').on(table.sessionId, table.id),
+    unique('runs_id_trigger_message_unique').on(table.id, table.triggerMessageId),
+    check(
+      'runs_runtime_session_ref_pair',
+      sql`(
+        ${table.runtimeSessionRefId} IS NULL
+        AND ${table.runtimeSessionExternalRef} IS NULL
+      ) OR (
+        ${table.runtimeSessionRefId} IS NOT NULL
+        AND ${table.runtimeSessionExternalRef} IS NOT NULL
+      )`,
+    ),
+    foreignKey({name:'runs_previous_same_session_fk',columns:[table.sessionId,table.previousRunId],foreignColumns:[table.sessionId,table.id]}),
+    check('runs_previous_not_self',sql`${table.previousRunId} IS NULL OR ${table.previousRunId} <> ${table.id}`),
     foreignKey({
       name: 'runs_runtime_session_ref_fk',
       columns: [
@@ -212,6 +232,172 @@ export const runs = pgTable(
         sql`${table.status} IN ('queued', 'running', 'waiting_approval', 'reconciling')`,
       ),
     index('runs_session_created_idx').on(table.sessionId, table.createdAt.desc()),
+  ],
+);
+
+export const familyRuntimeInvocations = pgTable(
+  'family_runtime_invocations',
+  {
+    runId: uuid('run_id')
+      .primaryKey()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    sessionId: uuid('session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    invocationRef: text('invocation_ref').notNull().unique(),
+    correlationRef: text('correlation_ref').notNull().unique(),
+    resultProtocolVersion: integer('result_protocol_version').notNull().default(0),
+    resultSha256: text('result_sha256'),
+    requestSha256: text('request_sha256').notNull(),
+    serviceRef: text('service_ref').notNull(),
+    product: text('product').notNull(),
+    familyRef: text('family_ref').notNull(),
+    familyPersonRef: text('family_person_ref').notNull(),
+    familyAgentRef: text('family_agent_ref').notNull(),
+    localSessionRef: text('local_session_ref').notNull(),
+    timeoutMs: integer('timeout_ms').notNull(),
+    requestedAt: timestamp('requested_at', { withTimezone: true }),
+    uncertainUntil: timestamp('uncertain_until', { withTimezone: true }),
+    state: familyInvocationState('state').notNull(),
+    requestedExternalSessionRef: text('requested_external_session_ref'),
+    commandReceiptId: uuid('command_receipt_id').notNull().unique(),
+    promptMessageId: uuid('prompt_message_id')
+      .notNull()
+      .unique()
+      .references(() => messages.id),
+    promptSha256: text('prompt_sha256').notNull(),
+    resultExternalSessionRef: text('result_external_session_ref'),
+    safeErrorCode: text('safe_error_code'),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'family_runtime_invocations_session_run_fk',
+      columns: [table.sessionId, table.runId],
+      foreignColumns: [runs.sessionId, runs.id],
+    }),
+    foreignKey({
+      name: 'family_runtime_invocations_run_prompt_fk',
+      columns: [table.runId, table.promptMessageId],
+      foreignColumns: [runs.id, runs.triggerMessageId],
+    }),
+    foreignKey({
+      name: 'family_runtime_invocations_session_prompt_fk',
+      columns: [table.sessionId, table.promptMessageId],
+      foreignColumns: [messages.sessionId, messages.id],
+    }),
+    check(
+      'family_runtime_invocations_scope_check',
+      sql`${table.requestSha256} ~ '^[a-f0-9]{64}$'
+        AND ${table.promptSha256} ~ '^[a-f0-9]{64}$'
+        AND ${table.serviceRef} ~ '^service:[a-z0-9][a-z0-9._:-]{1,126}$'
+        AND ${table.product} = 'canvas'
+        AND ${table.familyRef} ~ '^family:[a-z0-9][a-z0-9._:-]{1,126}$'
+        AND ${table.familyPersonRef} ~ '^person:[a-z0-9][a-z0-9._:-]{1,126}$'
+        AND ${table.familyAgentRef} ~ '^agent:[a-z0-9][a-z0-9._:-]{1,126}$'
+        AND ${table.localSessionRef} ~ '^local-session:[a-z0-9][a-z0-9._:-]{1,126}$'
+        AND (
+          ${table.requestedExternalSessionRef} IS NULL
+          OR ${table.requestedExternalSessionRef} ~ '^external-session:[a-z0-9][a-z0-9._:-]{1,126}$'
+        )
+        AND (
+          ${table.resultExternalSessionRef} IS NULL
+          OR ${table.resultExternalSessionRef} ~ '^external-session:[a-z0-9][a-z0-9._:-]{1,126}$'
+        )
+        AND (
+          ${table.safeErrorCode} IS NULL
+          OR ${table.safeErrorCode} ~ '^[A-Z][A-Z0-9_]{2,63}$'
+        )`,
+    ),
+    check(
+      'family_runtime_invocations_timeout_check',
+      sql`${table.timeoutMs} BETWEEN 1000 AND 300000
+        AND (
+          ${table.requestedAt} IS NULL
+          OR ${table.uncertainUntil} >= ${table.requestedAt}
+        )`,
+    ),
+    check(
+      'family_runtime_invocations_state_check',
+      sql`(
+        ${table.state} = 'prepared'
+        AND ${table.requestedAt} IS NULL
+        AND ${table.uncertainUntil} IS NULL
+        AND ${table.resultExternalSessionRef} IS NULL
+        AND ${table.safeErrorCode} IS NULL
+        AND ${table.completedAt} IS NULL
+      ) OR (
+        ${table.state} = 'dispatching'
+        AND ${table.requestedAt} IS NOT NULL
+        AND ${table.uncertainUntil} IS NOT NULL
+        AND ${table.resultExternalSessionRef} IS NULL
+        AND ${table.safeErrorCode} IS NULL
+        AND ${table.completedAt} IS NULL
+      ) OR (
+        ${table.state} IN ('succeeded', 'result_unavailable')
+        AND ${table.requestedAt} IS NOT NULL
+        AND ${table.uncertainUntil} IS NOT NULL
+        AND ${table.resultExternalSessionRef} IS NOT NULL
+        AND ${table.safeErrorCode} IS NULL
+        AND ${table.completedAt} IS NOT NULL
+      ) OR (
+        ${table.state} = 'failed'
+        AND ${table.requestedAt} IS NOT NULL
+        AND ${table.uncertainUntil} IS NOT NULL
+        AND ${table.resultExternalSessionRef} IS NULL
+        AND ${table.safeErrorCode} IS NOT NULL
+        AND ${table.completedAt} IS NOT NULL
+      )`,
+    ),
+    check(
+      'family_runtime_invocations_external_ref_check',
+      sql`${table.resultExternalSessionRef} IS NULL
+        OR ${table.requestedExternalSessionRef} IS NULL
+        OR ${table.resultExternalSessionRef} = ${table.requestedExternalSessionRef}`,
+    ),
+    index('family_runtime_invocations_state_uncertain_idx').on(
+      table.state,
+      table.uncertainUntil,
+    ),
+    index('family_runtime_invocations_session_created_idx').on(
+      table.sessionId,
+      table.createdAt.desc(),
+    ),
+  ],
+);
+
+// Drizzle 0.45.2 cannot model DEFERRABLE foreign keys. Keep the exact migration
+// contract exported and locked by schema-contract.test.ts instead of declaring a
+// misleading non-deferrable relation in the table builder.
+export const familyRuntimeInvocationsReceiptRunForeignKeySql =
+  'CONSTRAINT "family_runtime_invocations_receipt_run_fk" '
+  + 'FOREIGN KEY("command_receipt_id", "run_id") '
+  + 'REFERENCES public."command_receipts"("id", "result_id") '
+  + 'DEFERRABLE INITIALLY DEFERRED';
+
+export const sessionTranscriptGaps = pgTable(
+  'session_transcript_gaps',
+  {
+    id: uuid('id').primaryKey(),
+    sessionId: uuid('session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    runId: uuid('run_id').notNull().unique(),
+    kind: transcriptGapKind('kind').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('session_transcript_gaps_session_run_unique').on(
+      table.sessionId,
+      table.runId,
+    ),
+    foreignKey({
+      name: 'session_transcript_gaps_session_run_fk',
+      columns: [table.sessionId, table.runId],
+      foreignColumns: [runs.sessionId, runs.id],
+    }).onDelete('cascade'),
   ],
 );
 

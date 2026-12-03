@@ -1,0 +1,7 @@
+import Link from 'next/link';
+import type {OverviewView,NavigationClick} from './project-overview-state';
+export function MeProjectDirectory({view,personRef,chatContext='',query,onQuery,onRefresh,onNavigate}:{view:OverviewView;personRef:string;chatContext?:string;query:string;onQuery:(query:string)=>void;onRefresh:()=>void;onNavigate:(event:NavigationClick&{currentTarget:{href:string}})=>void}){
+ const data=view.status==='ready'&&view.data.scope.personRef===personRef?view.data:null;
+ const projects=data?.projects.filter(project=>project.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())||project.workflowId.includes(query.trim()))??[];
+ return <section className="workbench-panel me-project-directory" data-testid="me-project-directory" aria-label="ME 本人项目目录"><h1>ME · 我的知识</h1><p>从本人当前授权项目进入知识视图。一次读取一个项目；各项目的 Brain 和私人 Who 保持独立。</p><button type="button" onClick={onRefresh}>刷新知识项目目录</button><label>筛选知识项目<input aria-label="筛选知识项目" value={query} maxLength={160} disabled={!data} onChange={event=>onQuery(event.target.value)}/></label>{view.status==='error'?<p role="alert">目录暂不可读取，请刷新并复核权限。</p>:!data?<p role="status">正在读取当前授权项目目录…</p>:<><p>当前授权项目 {data.projects.length} · 匹配 {projects.length}</p>{projects.length?<ul>{projects.map(project=><li key={project.workflowId}><Link href={`/?view=me&project=${encodeURIComponent(project.workflowId)}${chatContext}`} onClick={onNavigate}>进入知识项目 {project.title}</Link></li>)}</ul>:<p>{data.projects.length?'没有匹配项目。':'暂无本人授权项目，请先在 Canvas 创建项目。'}</p>}</>}</section>;
+}

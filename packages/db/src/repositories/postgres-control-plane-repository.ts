@@ -1,6 +1,11 @@
+import {RichDocumentSelectorSchema,validateRichDocumentSelector,type RichDocumentSelector} from '@ai-super-canvas/core';
+import {acceptedDocumentSnapshot} from './canvas-proposal-repository';
+import type * as RuntimeLifecycle from './runtime-lifecycle-types';
+import type * as RunLifecycle from './run-lifecycle-types';
+import {sourceMessageCanonical,matchesSourceSelection} from '@ai-super-canvas/core';
 import { createHash, randomUUID } from 'node:crypto';
 
-import type { ActorContext } from '@ai-super-canvas/core';
+import { MAX_FILE_BYTES, attachmentRefSchema, familyWorkToCanvasSchema, canonicalIntegrationJson, canvasWorkflowIntegrationResponseSchema, type FamilyWorkToCanvas, type ActorContext } from '@ai-super-canvas/core';
 import postgres from 'postgres';
 import { z } from 'zod';
 
@@ -14,10 +19,18 @@ import {
   type BootstrappedControlPlane,
   type BootstrapLocalAlphaInput,
   type ControlPlaneRepository,
+  type FamilyAccountProjectionInput,
+  type FamilyAgentProjectionInput,
+  type FamilyAgentSelectionProjectionInput,
+  type CreateSessionArtifactInput,
   type CreateRootSessionInput,
   type CreatedSession,
   type HydratedWorkflow,
   type LocalAlphaModelSeed,
+  type PrepareFamilyWorkflowInput,
+  type PreparedFamilyWorkflow,
+  type PreparedFamilyRootSession,
+  type ProjectedFamilyAgentSelection,
   type PrepareAnchoredSessionInput,
   type PreparedAnchoredSession,
   type PreparedFork,
@@ -33,11 +46,15 @@ import {
   type StoredMessage,
   type StoredModel,
   type StoredSessionConfig,
+  type StoredCanvasArtifact,
   type TranscriptMessage,
   type UpdateSessionConfigInput,
 } from './control-plane-repository';
 import {
   ActiveRunConflictError,
+  type FamilyDispatchFacts,
+  type FamilyInvocationCompletion,
+  type FamilyInvocationRecovery,
   RunIdempotencyConflictError,
   RuntimeEventConflictError,
   RunStateConflictError,
@@ -76,6 +93,68 @@ interface BootstrapReceiptRow {
   result_payload: unknown;
 }
 
+interface FamilyWorkflowIntegrationRow {
+  id: string;
+  workflow_id: string;
+  root_session_command_id: string;
+  root_session_id: string | null;
+  status: 'prepared' | 'ready' | 'revoked';
+  payload_hash: string;
+  payload_canonical: string;
+}
+
+interface CanvasArtifactRow {
+  id: string;
+  session_id: string;
+  run_id: string;
+  file_name: string;
+  media_type: string;
+  size_bytes: number;
+  sha256: string;
+  sensitivity: string;
+  payload_hash: string;
+  payload_canonical: string;
+  created_at: Date;
+}
+
+function canvasArtifactResult(row: CanvasArtifactRow): StoredCanvasArtifact {
+  const artifact = {
+    schemaVersion: 'resource-ref/1.0' as const,
+    system: 'super-canvas' as const,
+    kind: 'artifact',
+    id: row.id,
+    uri: `ai://super-canvas/artifact/${row.id}`,
+  };
+  return {
+    artifact,
+    asset: {
+      schemaVersion: 'asset-ref/1.0',
+      asset: artifact,
+      fileName: row.file_name,
+      mediaType: row.media_type,
+      sizeBytes: row.size_bytes,
+      sha256: row.sha256,
+      sensitivity: row.sensitivity,
+      retrievalMode: 'capability',
+    },
+    sessionId: row.session_id,
+    runId: row.run_id,
+    createdAt: row.created_at.toISOString(),
+  };
+}
+
+function familyWorkflowResult(
+  row: FamilyWorkflowIntegrationRow,
+): PreparedFamilyWorkflow {
+  return {
+    integrationId: row.id,
+    workflowId: row.workflow_id,
+    rootSessionCommandId: row.root_session_command_id,
+    rootSessionId: row.root_session_id,
+    status: row.status,
+  };
+}
+
 interface CommandReceiptRow {
   id: string;
   payload_hash: string;
@@ -110,6 +189,64 @@ interface PrepareRunSessionRow {
   runtime_metadata: Record<string, unknown> | null;
 }
 
+interface FamilyPrepareScopeRow {
+  family_ref: string;
+  family_person_ref: string;
+  family_agent_ref: string;
+  local_session_ref: string;
+  external_session_ref: string | null;
+  family_service_ref: string;
+}
+
+interface FamilyDispatchRow {
+  result_protocol_version: 0 | 1;
+  result_sha256: string | null;
+  run_id: string;
+  invocation_ref: string;
+  correlation_ref: string;
+  request_sha256: string;
+  service_ref: string;
+  product: 'canvas';
+  family_ref: string;
+  family_person_ref: string;
+  family_agent_ref: string;
+  local_session_ref: string;
+  requested_external_session_ref: string | null;
+  prompt: unknown;
+  timeout_ms: number;
+  requested_at: Date | null;
+  uncertain_until: Date | null;
+  state: 'prepared' | 'dispatching' | 'succeeded' | 'failed' | 'result_unavailable';
+}
+
+function mapFamilyDispatchFacts(row: FamilyDispatchRow): FamilyDispatchFacts {
+  if (
+    typeof row.prompt !== 'string'
+    || row.requested_at === null
+    || row.uncertain_until === null
+  ) {
+    throw new RunStateConflictError('Family dispatch facts are incomplete');
+  }
+  return {
+    resultProtocolVersion: row.result_protocol_version,
+    runId: row.run_id,
+    invocationRef: row.invocation_ref,
+    correlationRef: row.correlation_ref,
+    requestSha256: row.request_sha256,
+    serviceRef: row.service_ref,
+    product: row.product,
+    familyRef: row.family_ref,
+    personRef: row.family_person_ref,
+    agentRef: row.family_agent_ref,
+    localSessionRef: row.local_session_ref,
+    requestedExternalSessionRef: row.requested_external_session_ref,
+    prompt: row.prompt,
+    timeoutMs: row.timeout_ms,
+    requestedAt: row.requested_at.toISOString(),
+    uncertainUntil: row.uncertain_until.toISOString(),
+  };
+}
+
 interface RuntimeContextRow {
   id: string;
   scope: RuntimeContextSnapshot['scope'];
@@ -141,10 +278,21 @@ interface PreparedRunReplayRow {
   message_session_id: string;
   message_workflow_id: string;
   message_role: string;
+  message_status: string;
+  message_actor_account_id: string | null;
   message_content: unknown;
   binding_snapshot: unknown;
-  external_session_ref: string;
-  expected_history_digest: string;
+  external_session_ref: string | null;
+  expected_history_digest: string | null;
+  family_command_receipt_id: string | null;
+  family_prompt_message_id: string | null;
+  family_prompt_sha256: string | null;
+  family_service_ref: string | null;
+  family_product: string | null;
+  family_ref: string | null;
+  family_person_ref: string | null;
+  family_agent_ref: string | null;
+  family_local_session_ref: string | null;
 }
 
 interface StoredModelRow {
@@ -212,8 +360,83 @@ interface CompensationRow {
 }
 
 export interface PostgresControlPlaneRepositoryHooks {
+  beforeLifecycleFinalAuthority?:(stage:string)=>Promise<void>|void;
+  beforeRunStatusRead?:()=>Promise<void>|void;
+  beforeFinalRunStatusPolicyQuery?:()=>Promise<void>|void;
   afterHydrateSnapshotEstablished?: () => Promise<void> | void;
+  beforeFinalHydratePolicyQuery?: () => Promise<void> | void;
   afterReadinessTimeoutConfigured?: (tx: postgres.TransactionSql) => Promise<void> | void;
+  afterFamilyFinalizeWrite?: (
+    step:
+      | 'runtime-ref'
+      | 'family-session'
+      | 'invocation'
+      | 'run'
+      | 'run-event'
+      | 'assistant-message'
+      | 'receipt',
+  ) => Promise<void> | void;
+  afterFamilyWorkflowRootWrite?: (
+    step: 'session' | 'node' | 'family-session' | 'integration',
+  ) => Promise<void> | void;
+}
+
+const familyRefPattern = /^family:[a-z0-9][a-z0-9._:-]{1,126}$/;
+const personRefPattern = /^person:[a-z0-9][a-z0-9._:-]{1,126}$/;
+const agentRefPattern = /^agent:[a-z0-9][a-z0-9._:-]{1,126}$/;
+const serviceRefPattern = /^service:[a-z0-9][a-z0-9._:-]{1,126}$/;
+const externalSessionRefPattern = /^external-session:[a-z0-9][a-z0-9._:-]{1,126}$/;
+const safeErrorCodePattern = /^[A-Z][A-Z0-9_]{2,63}$/;
+const familyRunTimeoutMs = 120_000;
+
+function familyPromptSha256(prompt: string): string {
+  return createHash('sha256')
+    .update(JSON.stringify(prompt), 'utf8')
+    .digest('hex');
+}
+
+function validFamilyPrompt(prompt: string): boolean {
+  return prompt.length <= 12_000
+    && /\S/u.test(prompt)
+    && !prompt.includes('\0')
+    && !/[\uD800-\uDFFF]/u.test(prompt);
+}
+
+function exactIsoTimestamp(value: string): boolean {
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
+}
+
+function familyRequestHash(input: {
+  invocationRef: string;
+  correlationRef: string;
+  serviceRef: string;
+  familyRef: string;
+  personRef: string;
+  agentRef: string;
+  localSessionRef: string;
+  requestedExternalSessionRef: string | null;
+  prompt: string;
+  timeoutMs: number;
+}): string {
+  const intent = {
+    protocolVersion: 1,
+    invocationRef: input.invocationRef,
+    correlationRef: input.correlationRef,
+    serviceRef: input.serviceRef,
+    product: 'canvas' as const,
+    familyRef: input.familyRef,
+    personRef: input.personRef,
+    agentRef: input.agentRef,
+    localSessionRef: input.localSessionRef,
+    ...(input.requestedExternalSessionRef === null
+      ? {}
+      : { externalSessionRef: input.requestedExternalSessionRef }),
+    prompt: input.prompt,
+    timeoutMs: input.timeoutMs,
+    resultPersistence: "durable-v1",
+  };
+  return createHash('sha256').update(JSON.stringify(intent), 'utf8').digest('hex');
 }
 
 const defaultFakeModel: LocalAlphaModelSeed = {
@@ -401,6 +624,7 @@ const storedRunStatuses = new Set<StoredRunStatus>([
   'succeeded',
   'failed',
   'cancelled',
+  'result_unavailable',
 ]);
 
 const orchestrationPhases = new Set<PreparedRun['phase']>([
@@ -558,8 +782,8 @@ function dispatchAuthorityMatches(
   row: PreparedRunReplayRow,
   binding: RuntimeBindingSnapshot,
   storedBinding: RuntimeBindingSnapshot,
-  externalSessionRef: string,
-  expectedHistoryDigest: string,
+  externalSessionRef: string | null,
+  expectedHistoryDigest: string | null,
 ): boolean {
   return binding.canvasAgentBindingId === row.agent_binding_id
     && canonicalValuesEqual(binding, storedBinding)
@@ -590,38 +814,72 @@ function parsePreparedRunReplay(
   workflowId: string,
 ): PreparedRun {
   const record = plainRecord(receipt.result_payload);
-  const prompt = record ? plainRecord(record.prompt) : null;
-  const runtime = record ? plainRecord(record.runtime) : null;
+  const familyRuntime = row.family_command_receipt_id !== null;
+  const runtime = familyRuntime
+    ? {
+        binding: row.binding_snapshot,
+        externalSessionRef: row.external_session_ref,
+        expectedHistoryDigest: row.expected_history_digest,
+        model: row.model_snapshot,
+        toolPolicy: row.tool_policy_snapshot,
+        context: row.context_policy_snapshot,
+      }
+    : record ? plainRecord(record.runtime) : null;
+  const family = familyRuntime
+    ? {
+        serviceRef: row.family_service_ref,
+        product: row.family_product,
+        familyRef: row.family_ref,
+        personRef: row.family_person_ref,
+        agentRef: row.family_agent_ref,
+        localSessionRef: row.family_local_session_ref,
+      }
+    : null;
+  const prompt = family === null && record ? plainRecord(record.prompt) : null;
+  const messageId = family === null ? prompt?.canvasMessageId : record?.messageId;
+  const preparedKeys = familyRuntime ? [
+    'familyRunResultVersion',
+    'commandReceiptId',
+    'workflowId',
+    'sessionId',
+    'runId',
+    'messageId',
+  ] : [
+    'commandReceiptId',
+    'phase',
+    'workflowId',
+    'sessionId',
+    'runId',
+    'status',
+    'prompt',
+    'runtime',
+  ];
   if (
     receipt.command_type !== 'start-run'
     || receipt.account_id !== input.actor.accountId
     || receipt.result_type !== 'run'
     || receipt.result_id === null
     || !record
-    || !hasExactKeys(record, [
-      'commandReceiptId',
-      'phase',
-      'workflowId',
-      'sessionId',
-      'runId',
-      'status',
-      'prompt',
-      'runtime',
-    ])
+    || !hasExactKeys(record, preparedKeys)
     || record.commandReceiptId !== receipt.id
     || record.workflowId !== workflowId
     || record.sessionId !== input.sessionId
     || record.runId !== receipt.result_id
-    || typeof record.phase !== 'string'
-    || !orchestrationPhases.has(record.phase as PreparedRun['phase'])
-    || typeof record.status !== 'string'
-    || !storedRunStatuses.has(record.status as StoredRunStatus)
-    || !prompt
-    || !hasExactKeys(prompt, ['canvasMessageId', 'role', 'content'])
-    || typeof prompt.canvasMessageId !== 'string'
-    || !uuidPattern.test(prompt.canvasMessageId)
-    || prompt.role !== 'user'
-    || typeof prompt.content !== 'string'
+    || (familyRuntime && record.familyRunResultVersion !== 1)
+    || (!familyRuntime && (
+      typeof record.phase !== 'string'
+      || !orchestrationPhases.has(record.phase as PreparedRun['phase'])
+      || typeof record.status !== 'string'
+      || !storedRunStatuses.has(record.status as StoredRunStatus)
+    ))
+    || typeof messageId !== 'string'
+    || !uuidPattern.test(messageId)
+    || (family === null && (
+      !prompt
+      || !hasExactKeys(prompt, ['canvasMessageId', 'role', 'content'])
+      || prompt.role !== 'user'
+      || typeof prompt.content !== 'string'
+    ))
     || !runtime
     || !hasExactKeys(runtime, [
       'binding',
@@ -631,8 +889,19 @@ function parsePreparedRunReplay(
       'toolPolicy',
       'context',
     ])
-    || typeof runtime.externalSessionRef !== 'string'
-    || typeof runtime.expectedHistoryDigest !== 'string'
+    || (runtime.externalSessionRef !== null
+      && typeof runtime.externalSessionRef !== 'string')
+    || (runtime.expectedHistoryDigest !== null
+      && typeof runtime.expectedHistoryDigest !== 'string')
+    || (familyRuntime && (
+      !family
+      || typeof family.serviceRef !== 'string'
+      || family.product !== 'canvas'
+      || typeof family.familyRef !== 'string'
+      || typeof family.personRef !== 'string'
+      || typeof family.agentRef !== 'string'
+      || typeof family.localSessionRef !== 'string'
+    ))
   ) {
     return invalidPreparedRun();
   }
@@ -645,17 +914,47 @@ function parsePreparedRunReplay(
   const storedModel = parseRuntimeModelSnapshot(row.model_snapshot);
   const storedToolPolicy = parsePreparedRunToolPolicy(row.tool_policy_snapshot);
   const storedContext = parseRuntimeContextSnapshots(row.context_policy_snapshot);
+  let familyIntent: Record<string, unknown> | null = null;
+  if (family !== null) {
+    try {
+      familyIntent = plainRecord(JSON.parse(receipt.payload_canonical));
+    } catch {
+      familyIntent = null;
+    }
+  }
   if (
     row.run_id !== receipt.result_id
     || row.session_id !== input.sessionId
     || row.workflow_id !== workflowId
     || row.message_id !== row.trigger_message_id
-    || row.message_id !== prompt.canvasMessageId
+    || row.message_id !== messageId
     || row.message_session_id !== row.session_id
     || row.message_workflow_id !== row.workflow_id
     || row.message_role !== 'user'
-    || row.message_content !== prompt.content
-    || prompt.content !== input.content
+    || row.message_status !== 'completed'
+    || row.message_actor_account_id !== input.actor.accountId
+    || typeof row.message_content !== 'string'
+    || row.message_content !== input.content
+    || (family === null && prompt?.content !== row.message_content)
+    || (family !== null && (
+      !familyIntent
+      || !hasExactKeys(familyIntent, [
+        'idempotencyKey', 'promptSha256', 'sessionId',
+      ])
+      || familyIntent.sessionId !== input.sessionId
+      || familyIntent.idempotencyKey !== input.idempotencyKey
+      || row.family_command_receipt_id !== receipt.id
+      || row.family_prompt_message_id !== row.message_id
+      || row.family_prompt_sha256 !== familyIntent.promptSha256
+      || familyIntent.promptSha256 !== familyPromptSha256(row.message_content)
+      || familyIntent.promptSha256 !== familyPromptSha256(input.content)
+      || row.family_service_ref !== family.serviceRef
+      || row.family_product !== family.product
+      || row.family_ref !== family.familyRef
+      || row.family_person_ref !== family.personRef
+      || row.family_agent_ref !== family.agentRef
+      || row.family_local_session_ref !== family.localSessionRef
+    ))
     || !dispatchAuthorityMatches(
       row,
       binding,
@@ -679,7 +978,7 @@ function parsePreparedRunReplay(
     prompt: {
       canvasMessageId: row.message_id,
       role: 'user',
-      content: prompt.content,
+      content: row.message_content,
     },
     runtime: {
       binding: storedBinding,
@@ -689,6 +988,18 @@ function parsePreparedRunReplay(
       toolPolicy: storedToolPolicy,
       context: storedContext,
     },
+    ...(family === null
+      ? {}
+      : {
+          family: {
+            serviceRef: family.serviceRef as string,
+            product: 'canvas' as const,
+            familyRef: family.familyRef as string,
+            personRef: family.personRef as string,
+            agentRef: family.agentRef as string,
+            localSessionRef: family.localSessionRef as string,
+          },
+        }),
   };
 }
 
@@ -703,7 +1014,7 @@ function containsExactStructuredText(value: unknown, exact: string): boolean {
   return false;
 }
 
-function parseFrozenTranscriptPrefix(value: unknown): TranscriptMessage[] {
+export function parseFrozenTranscriptPrefix(value: unknown): TranscriptMessage[] {
   if (!Array.isArray(value)) throw new Error('Fork receipt has no frozen transcript prefix');
   const roles = new Set(['user', 'assistant', 'system', 'tool']);
   const seen = new Set<string>();
@@ -861,8 +1172,99 @@ function assertResetAllowed(databaseUrl: string): void {
   }
 }
 
+function validFamilyDisplayName(value: string): boolean {
+  return value.length >= 1
+    && value.length <= 80
+    && value === value.trim()
+    && Buffer.from(value, 'utf8').toString('utf8') === value
+    && [...value].every((character) => {
+      const code = character.codePointAt(0)!;
+      return code > 31 && (code < 127 || code > 159);
+    });
+}
+
+export class FamilyWorkflowConflictError extends Error {
+  constructor(readonly code: 'IDEMPOTENCY_CONFLICT' | 'FAMILY_LINK_REVOKED') {
+    super(code);
+    this.name = 'FamilyWorkflowConflictError';
+  }
+}
+
 export class PostgresControlPlaneRepository implements ControlPlaneRepository {
   private readonly sql: ReturnType<typeof postgres>;
+
+  async createFamilyWorkflow(input: {
+    actor: { familyRef: string; personRef: string; personDisplayName: string };
+    work: FamilyWorkToCanvas;
+    deepLinkOrigin: string;
+  }) {
+    const work = familyWorkToCanvasSchema.parse(input.work);
+    if (new Set(work.assets.map(item=>item.asset.uri)).size!==work.assets.length || work.assets.some(item=>item.asset.system!=='family-ai' || item.asset.kind!=='attachment' || !attachmentRefSchema.safeParse(item.asset.id).success || item.asset.uri!==`ai://family-ai/attachment/${item.asset.id}` || item.sensitivity!=='project-private' || item.sizeBytes<=0 || item.sizeBytes>MAX_FILE_BYTES)) throw new Error('INVALID_ATTACHMENT_REFERENCE');
+    const origin = new URL(input.deepLinkOrigin);
+    if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.pathname !== '/') throw new Error('INVALID_DEEP_LINK_ORIGIN');
+    const { idempotencyKey, ...command } = work;
+    const canonical = canonicalIntegrationJson(command);
+    const payloadHash = createHash('sha256').update(canonical).digest('hex');
+    const actor = input.actor;
+    const subject = canonicalIntegrationJson({ familyRef: actor.familyRef, personRef: actor.personRef });
+    return this.sql.begin(async (tx) => {
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${work.sourceWork.uri}, 0))`;
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${subject}, 1))`;
+      let [link] = await tx<{ family_ref: string; person_ref: string; account_id: string; workflow_id: string; root_session_id: string; status: string; payload_canonical: string }[]>`
+        SELECT * FROM family_workflow_links WHERE source_work_uri = ${work.sourceWork.uri} FOR UPDATE`;
+      if (link && (link.family_ref !== actor.familyRef || link.person_ref !== actor.personRef)) throw new AuthorizationError();
+      if (link?.status === 'revoked') throw new FamilyWorkflowConflictError('FAMILY_LINK_REVOKED');
+      if (link && link.payload_canonical !== canonical) throw new FamilyWorkflowConflictError('IDEMPOTENCY_CONFLICT');
+      if (!link) {
+        let [account] = await tx<{ id: string }[]>`SELECT id FROM accounts WHERE auth_subject = ${subject} FOR UPDATE`;
+        if (!account) {
+          account = { id: randomUUID() };
+          await tx`INSERT INTO accounts (id, auth_subject, display_name) VALUES (${account.id}, ${subject}, ${actor.personDisplayName})`;
+        }
+        const workspaceId = randomUUID();
+        const agentId = randomUUID();
+        const bindingId = randomUUID();
+        const workflowId = randomUUID();
+        const sessionId = randomUUID();
+        const trunkId = randomUUID();
+        await tx`INSERT INTO agents (id, owner_account_id, name) VALUES (${agentId}, ${account.id}, 'Family Work Agent')`;
+        // Persist intent only: no fake runtime, model seed, or runtime dispatch.
+        await tx`INSERT INTO agent_bindings (id, agent_id, runtime_kind, isolation_key, status, is_primary)
+          VALUES (${bindingId}, ${agentId}, 'hermes-acp', ${`family-work:${workflowId}`}, 'provisioning', false)`;
+        await tx`INSERT INTO workspaces (id, owner_account_id, name) VALUES (${workspaceId}, ${account.id}, ${work.title})`;
+        await tx`INSERT INTO workspace_members (workspace_id, account_id, role) VALUES (${workspaceId}, ${account.id}, 'owner')`;
+        await tx`INSERT INTO workflows (id, workspace_id, title, created_by_account_id) VALUES (${workflowId}, ${workspaceId}, ${work.title}, ${account.id})`;
+        const content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: work.summary || work.goal }] }] };
+        await tx`INSERT INTO trunk_revisions (id, workflow_id, revision_number, content, content_hash, created_by_account_id)
+          VALUES (${trunkId}, ${workflowId}, 1, ${tx.json(content)}, ${createHash('sha256').update(canonicalIntegrationJson(content)).digest('hex')}, ${account.id})`;
+        await tx`UPDATE workflows SET current_trunk_revision_id = ${trunkId} WHERE id = ${workflowId}`;
+        await tx`INSERT INTO sessions (id, workflow_id, agent_binding_id, status, created_by_account_id)
+          VALUES (${sessionId}, ${workflowId}, ${bindingId}, 'provisioning', ${account.id})`;
+        await tx`INSERT INTO session_nodes (id, workflow_id, session_id, title, node_kind, growth_state)
+          VALUES (${randomUUID()}, ${workflowId}, ${sessionId}, ${work.title}, 'mainline', 'active')`;
+        await tx`INSERT INTO family_workflow_links (family_ref, person_ref, source_work_uri, account_id, workflow_id, root_session_id, source_sequence, payload_canonical)
+          VALUES (${actor.familyRef}, ${actor.personRef}, ${work.sourceWork.uri}, ${account.id}, ${workflowId}, ${sessionId}, ${work.sourceSequence}, ${canonical})`;
+        link = { family_ref: actor.familyRef, person_ref: actor.personRef, account_id: account.id, workflow_id: workflowId, root_session_id: sessionId, status: 'active', payload_canonical: canonical };
+      }
+      const ref = (kind: string, id: string) => ({ schemaVersion: 'resource-ref/1.0', system: 'super-canvas', kind, id, uri: `ai://super-canvas/${kind}/${id}` });
+      const [firstReceipt] = await tx<{ result_payload: unknown }[]>`SELECT result_payload FROM command_receipts WHERE workflow_id = ${link.workflow_id} AND account_id = ${link.account_id} AND command_type = 'family-workflow-create' ORDER BY created_at, id LIMIT 1`;
+      const result = canvasWorkflowIntegrationResponseSchema.parse(firstReceipt?.result_payload ?? { schemaVersion: 'family-workflow-result/1.0', workflow: ref('workflow', link.workflow_id), rootSession: ref('session', link.root_session_id), deepLink: `${origin.origin}/control-plane-test?sessionId=${link.root_session_id}` });
+      const [receipt] = await tx<{ payload_canonical: string; account_id: string }[]>`SELECT payload_canonical, account_id FROM command_receipts WHERE workflow_id = ${link.workflow_id} AND command_key = ${idempotencyKey}`;
+      if (receipt && (receipt.account_id !== link.account_id || receipt.payload_canonical !== canonical)) throw new FamilyWorkflowConflictError('IDEMPOTENCY_CONFLICT');
+      if (!receipt) await tx`INSERT INTO command_receipts (id, workflow_id, account_id, command_key, command_type, payload_hash, payload_canonical, result_type, result_id, result_payload, completed_at)
+        VALUES (${randomUUID()}, ${link.workflow_id}, ${link.account_id}, ${idempotencyKey}, 'family-workflow-create', ${payloadHash}, ${canonical}, 'session', ${link.root_session_id}, ${tx.json(result)}, now())`;
+      return result;
+    });
+  }
+
+  async revokeFamilyWorkflowLink(input: { actor: { familyRef: string; personRef: string }; workflowId: string; sourceWorkUri: string }): Promise<void> {
+    await this.sql.begin(async (tx) => {
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${input.sourceWorkUri}, 0))`;
+      const [link] = await tx<{ family_ref: string; person_ref: string; workflow_id: string }[]>`SELECT family_ref, person_ref, workflow_id FROM family_workflow_links WHERE source_work_uri = ${input.sourceWorkUri} FOR UPDATE`;
+      if (!link || link.family_ref !== input.actor.familyRef || link.person_ref !== input.actor.personRef || link.workflow_id !== input.workflowId) throw new AuthorizationError();
+      await tx`UPDATE family_workflow_links SET status = 'revoked' WHERE source_work_uri = ${input.sourceWorkUri}`;
+    });
+  }
 
   constructor(
     private readonly databaseUrl: string,
@@ -882,6 +1284,90 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     });
   }
 
+  private async loadFamilyDispatchRow(
+    tx: postgres.TransactionSql,
+    actor: ActorContext,
+    runId: string,
+    lock: boolean,
+  ): Promise<FamilyDispatchRow> {
+    const authorized = await this.authorizeRun(tx, actor, runId, {
+      lock,
+      write: true,
+    });
+    if (authorized.runtime_kind !== 'family-federation') {
+      throw new RunStateConflictError('Run is not a Family invocation');
+    }
+    const query = lock
+      ? tx<FamilyDispatchRow[]>`
+          SELECT run.id AS run_id, invocation.invocation_ref,
+            invocation.correlation_ref, invocation.request_sha256,
+            invocation.result_protocol_version, invocation.result_sha256,
+            invocation.service_ref, invocation.product,
+            invocation.family_ref, invocation.family_person_ref,
+            invocation.family_agent_ref, invocation.local_session_ref,
+            invocation.requested_external_session_ref,
+            message.content AS prompt, invocation.timeout_ms,
+            invocation.requested_at, invocation.uncertain_until,
+            invocation.state::text AS state
+          FROM family_runtime_invocations invocation
+          JOIN runs run ON run.id = invocation.run_id
+          JOIN messages message ON message.id = run.trigger_message_id
+          JOIN family_runtime_sessions family_session
+            ON family_session.session_id = run.session_id
+           AND family_session.account_id = ${actor.accountId}
+           AND family_session.family_ref = invocation.family_ref
+           AND family_session.family_person_ref = invocation.family_person_ref
+           AND family_session.family_agent_ref = invocation.family_agent_ref
+           AND family_session.local_session_ref = invocation.local_session_ref
+          WHERE invocation.run_id = ${runId}
+          FOR UPDATE OF run, invocation
+        `
+      : tx<FamilyDispatchRow[]>`
+          SELECT run.id AS run_id, invocation.invocation_ref,
+            invocation.correlation_ref, invocation.request_sha256,
+            invocation.result_protocol_version, invocation.result_sha256,
+            invocation.service_ref, invocation.product,
+            invocation.family_ref, invocation.family_person_ref,
+            invocation.family_agent_ref, invocation.local_session_ref,
+            invocation.requested_external_session_ref,
+            message.content AS prompt, invocation.timeout_ms,
+            invocation.requested_at, invocation.uncertain_until,
+            invocation.state::text AS state
+          FROM family_runtime_invocations invocation
+          JOIN runs run ON run.id = invocation.run_id
+          JOIN messages message ON message.id = run.trigger_message_id
+          JOIN family_runtime_sessions family_session
+            ON family_session.session_id = run.session_id
+           AND family_session.account_id = ${actor.accountId}
+           AND family_session.family_ref = invocation.family_ref
+           AND family_session.family_person_ref = invocation.family_person_ref
+           AND family_session.family_agent_ref = invocation.family_agent_ref
+           AND family_session.local_session_ref = invocation.local_session_ref
+          WHERE invocation.run_id = ${runId}
+        `;
+    const [row] = await query;
+    if (!row) throw new AuthorizationError();
+    return row;
+  }
+
+  private async assertFamilyProjectOwner(tx: postgres.TransactionSql, accountId: string, workflowId: string): Promise<void> {
+    const [link] = await tx`SELECT account_id,status FROM family_workflow_links WHERE workflow_id = ${workflowId} FOR SHARE`;
+    if (link && (link.account_id !== accountId || link.status !== 'active')) throw new AuthorizationError();
+  }
+
+  private async assertSourcePermission(tx: postgres.TransactionSql, workflowId: string, sessionId: string, write: boolean, requireLineageRead = false): Promise<void> {
+    // Root-to-child Session locks serialize default grants with permission inserts
+    // (their composite FK acquires KEY SHARE), without inventing permission rows.
+    const lineage=await tx<{id:string}[]>`WITH RECURSIVE ancestry AS (
+      SELECT id,parent_session_id,0 AS depth FROM sessions WHERE id=${sessionId} AND workflow_id=${workflowId}
+      UNION ALL SELECT s.id,s.parent_session_id,a.depth+1 FROM sessions s JOIN ancestry a ON s.id=a.parent_session_id WHERE s.workflow_id=${workflowId}
+    ) SELECT s.id FROM sessions s JOIN ancestry a ON s.id=a.id ORDER BY a.depth DESC FOR UPDATE OF s`;
+    const permissions=lineage.length?await tx`SELECT session_id,read_allowed,write_allowed FROM process_source_permissions WHERE workflow_id=${workflowId} AND session_id=ANY(${lineage.map(row=>row.id)}::uuid[]) FOR SHARE`:[];
+    const permission=permissions.find(row=>row.session_id===sessionId);
+    if (permission && (!permission.read_allowed || (write && !permission.write_allowed))) throw new AuthorizationError();
+    if ((write || requireLineageRead) && permissions.some(row=>row.read_allowed===false)) throw new AuthorizationError();
+  }
+
   private async authorizeWorkflow(
     tx: postgres.TransactionSql,
     actor: ActorContext,
@@ -889,6 +1375,7 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     agentBindingId?: string,
     write = false,
   ): Promise<AuthorizationRow> {
+    await this.assertFamilyProjectOwner(tx, actor.accountId, workflowId);
     const allowedRoles = write
       ? ['owner', 'editor', 'runner']
       : ['owner', 'editor', 'runner', 'viewer'];
@@ -959,6 +1446,7 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     actor: ActorContext,
     workflowId: string,
   ): Promise<{ workflow_id: string; workspace_id: string }> {
+    await this.assertFamilyProjectOwner(tx, actor.accountId, workflowId);
     const [authorized] = await tx<{ workflow_id: string; workspace_id: string }[]>`
       SELECT workflow.id AS workflow_id, workflow.workspace_id
       FROM accounts account
@@ -980,6 +1468,11 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     sessionId: string,
     options: { lock?: boolean; write?: boolean } = {},
   ): Promise<AuthorizationRow> {
+    const [sessionScope] = await tx<{ workflow_id: string }[]>`SELECT workflow_id FROM sessions WHERE id = ${sessionId}`;
+    if (sessionScope) {
+      await this.assertFamilyProjectOwner(tx, actor.accountId, sessionScope.workflow_id);
+      await this.assertSourcePermission(tx, sessionScope.workflow_id, sessionId, options.write === true);
+    }
     const allowedRoles = options.write
       ? ['owner', 'editor', 'runner']
       : ['owner', 'editor', 'runner', 'viewer'];
@@ -1002,6 +1495,11 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
           WHERE session.id = ${sessionId}
             AND member.role = ANY(${allowedRoles})
             AND binding.status IN ('ready', 'degraded')
+            AND NOT EXISTS (
+              SELECT 1 FROM family_workflow_integrations integration
+              WHERE integration.root_session_id = session.id
+                AND integration.status = 'revoked'
+            )
             AND (
               agent.owner_account_id = account.id
               OR EXISTS (
@@ -1031,6 +1529,11 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
           WHERE session.id = ${sessionId}
             AND member.role = ANY(${allowedRoles})
             AND binding.status IN ('ready', 'degraded')
+            AND NOT EXISTS (
+              SELECT 1 FROM family_workflow_integrations integration
+              WHERE integration.root_session_id = session.id
+                AND integration.status = 'revoked'
+            )
             AND (
               agent.owner_account_id = account.id
               OR EXISTS (
@@ -1052,6 +1555,11 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     runId: string,
     options: { lock?: boolean; write?: boolean } = {},
   ): Promise<AuthorizedRunRow> {
+    const [runScope] = await tx<{ workflow_id: string; session_id: string }[]>`SELECT session.workflow_id, session.id AS session_id FROM runs run JOIN sessions session ON session.id = run.session_id WHERE run.id = ${runId}`;
+    if (runScope) {
+      await this.assertFamilyProjectOwner(tx, actor.accountId, runScope.workflow_id);
+      await this.assertSourcePermission(tx, runScope.workflow_id, runScope.session_id, options.write === true);
+    }
     const allowedRoles = options.write
       ? ['owner', 'editor', 'runner']
       : ['owner', 'editor', 'runner', 'viewer'];
@@ -1354,6 +1862,8 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
       const prefix = parseFrozenTranscriptPrefix(
         (payload as Record<string, unknown>).transcriptPrefix,
       );
+      const readable=prefix.length?await tx<{id:string}[]>`SELECT m.id FROM messages m LEFT JOIN process_source_permissions p ON p.session_id=m.session_id AND p.workflow_id=m.workflow_id WHERE m.id=ANY(${prefix.map(message=>message.canvasMessageId)}::uuid[]) AND coalesce(p.read_allowed,true)`:[];
+      const readableIds=new Set(readable.map(message=>message.id));
       inherited = prefix.map((message, ordinal) => ({
         id: message.canvasMessageId,
         sessionId,
@@ -1364,7 +1874,7 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
         status: 'completed',
         externalMessageRef: null,
         sourceRuntimeEventKey: null,
-      }));
+      })).filter(message=>readableIds.has(message.id));
     }
     const own = await tx<{
       id: string;
@@ -1405,6 +1915,10 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     actor: ActorContext,
     commandReceiptId: string,
   ): Promise<ReceiptAuthorizationRow> {
+    const [scope]=await tx`SELECT r.workflow_id, s.id AS session_id FROM command_receipts r LEFT JOIN runs run ON r.result_type='run' AND run.id=r.result_id JOIN sessions s ON s.id=CASE WHEN r.result_type='session' THEN r.result_id ELSE run.session_id END WHERE r.id=${commandReceiptId} AND r.account_id=${actor.accountId}`;
+    if(!scope)throw new AuthorizationError();
+    await this.assertFamilyProjectOwner(tx,actor.accountId,scope.workflow_id as string);
+    await this.assertSourcePermission(tx,scope.workflow_id as string,scope.session_id as string,true);
     const [receipt] = await tx<ReceiptAuthorizationRow[]>`
       SELECT receipt.id, receipt.workflow_id, receipt.command_key,
         receipt.result_type, receipt.result_id, receipt.result_payload,
@@ -2061,6 +2575,439 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     });
   }
 
+  async prepareFamilyWorkflow(
+    input: PrepareFamilyWorkflowInput,
+  ): Promise<PreparedFamilyWorkflow> {
+    const sourceProjection = {
+      assets: input.assets,
+      goal: input.goal,
+      messageRefs: input.messageRefs,
+      schemaVersion: 'family-work-source/1.0',
+      sourceSequence: input.sourceSequence,
+      sourceWork: input.sourceWork,
+      summary: input.summary,
+    };
+    const payload = toCanonicalPayload({
+      accountId: input.actor.accountId,
+      agentBindingId: input.agentBindingId,
+      principalUri: input.principalUri,
+      sourceProjection,
+      title: input.title,
+      workspaceId: input.workspaceId,
+    });
+    return this.sql.begin(async (tx) => {
+      await tx`
+        SELECT pg_catalog.pg_advisory_xact_lock(
+          pg_catalog.hashtextextended(
+            ${JSON.stringify([input.principalUri, input.idempotencyKey])}, 0
+          )
+        )
+      `;
+      const [authorized] = await tx<{ allowed: boolean }[]>`
+        SELECT true AS allowed
+        FROM workspace_members wm
+        JOIN agent_bindings ab ON ab.id = ${input.agentBindingId}
+        JOIN agent_access_grants ag
+          ON ag.agent_id = ab.agent_id
+         AND ag.account_id = ${input.actor.accountId}
+         AND ag.revoked_at IS NULL
+        WHERE wm.workspace_id = ${input.workspaceId}
+          AND wm.account_id = ${input.actor.accountId}
+          AND ab.status IN ('ready', 'degraded')
+        LIMIT 1
+      `;
+      if (!authorized) throw new AuthorizationError();
+      const [existing] = await tx<FamilyWorkflowIntegrationRow[]>`
+        SELECT id, workflow_id, root_session_command_id, root_session_id,
+          status, payload_hash, payload_canonical
+        FROM family_workflow_integrations
+        WHERE principal_uri = ${input.principalUri}
+          AND (
+            idempotency_key = ${input.idempotencyKey}
+            OR (
+              source_work_uri = ${input.sourceWork.uri}
+              AND source_sequence = ${input.sourceSequence}
+            )
+          )
+        ORDER BY created_at, id
+        LIMIT 1
+        FOR UPDATE
+      `;
+      if (existing) {
+        if (!exactCommandPayloadMatches(existing, payload)) {
+          throw new CommandPayloadConflictError(input.idempotencyKey);
+        }
+        if (existing.status === 'revoked') {
+          throw new CommandPayloadConflictError(input.idempotencyKey);
+        }
+        return familyWorkflowResult(existing);
+      }
+      const workflowId = randomUUID();
+      const revisionId = randomUUID();
+      const integrationId = randomUUID();
+      const rootSessionCommandId = randomUUID();
+      await tx`
+        INSERT INTO workflows (
+          id, workspace_id, title, status, created_by_account_id
+        ) VALUES (
+          ${workflowId}, ${input.workspaceId}, ${input.title}, 'active',
+          ${input.actor.accountId}
+        )
+      `;
+      const trunkContent = {
+        blocks: [{ type: 'family-work-source', ...sourceProjection }],
+        type: 'document',
+      };
+      const trunkPayload = toCanonicalPayload(trunkContent);
+      await tx`
+        INSERT INTO trunk_revisions (
+          id, workflow_id, revision_number, content, content_hash,
+          created_by_account_id
+        ) VALUES (
+          ${revisionId}, ${workflowId}, 1,
+          ${tx.json(trunkContent as unknown as postgres.JSONValue)},
+          ${trunkPayload.hash}, ${input.actor.accountId}
+        )
+      `;
+      await tx`
+        UPDATE workflows
+        SET current_trunk_revision_id = ${revisionId}, updated_at = now()
+        WHERE id = ${workflowId}
+      `;
+      await tx`
+        INSERT INTO family_workflow_integrations (
+          id, account_id, workspace_id, agent_binding_id, principal_uri,
+          source_work_uri, source_sequence, idempotency_key, payload_hash,
+          payload_canonical, source_projection, workflow_id,
+          root_session_command_id, status
+        ) VALUES (
+          ${integrationId}, ${input.actor.accountId}, ${input.workspaceId},
+          ${input.agentBindingId}, ${input.principalUri}, ${input.sourceWork.uri},
+          ${input.sourceSequence}, ${input.idempotencyKey}, ${payload.hash},
+          ${payload.text},
+          ${tx.json(sourceProjection as unknown as postgres.JSONValue)},
+          ${workflowId}, ${rootSessionCommandId}, 'prepared'
+        )
+      `;
+      return {
+        integrationId,
+        workflowId,
+        rootSessionCommandId,
+        rootSessionId: null,
+        status: 'prepared',
+      };
+    });
+  }
+
+  async completeFamilyWorkflow(input: {
+    actor: ActorContext;
+    integrationId: string;
+    sessionId: string;
+  }): Promise<PreparedFamilyWorkflow> {
+    return this.sql.begin(async (tx) => {
+      const [integration] = await tx<
+        (FamilyWorkflowIntegrationRow & {
+          account_id: string;
+          agent_binding_id: string;
+        })[]
+      >`
+        SELECT id, account_id, agent_binding_id, workflow_id,
+          root_session_command_id, root_session_id, status,
+          payload_hash, payload_canonical
+        FROM family_workflow_integrations
+        WHERE id = ${input.integrationId}
+        FOR UPDATE
+      `;
+      if (!integration || integration.account_id !== input.actor.accountId) {
+        throw new AuthorizationError();
+      }
+      if (integration.status === 'ready') {
+        if (integration.root_session_id !== input.sessionId) {
+          throw new CommandPayloadConflictError(input.integrationId);
+        }
+        return familyWorkflowResult(integration);
+      }
+      const [session] = await tx<{ id: string }[]>`
+        SELECT id FROM sessions
+        WHERE id = ${input.sessionId}
+          AND workflow_id = ${integration.workflow_id}
+          AND agent_binding_id = ${integration.agent_binding_id}
+          AND created_by_account_id = ${input.actor.accountId}
+      `;
+      if (!session) throw new AuthorizationError();
+      const [ready] = await tx<FamilyWorkflowIntegrationRow[]>`
+        UPDATE family_workflow_integrations
+        SET root_session_id = ${input.sessionId}, status = 'ready', updated_at = now()
+        WHERE id = ${input.integrationId} AND status = 'prepared'
+        RETURNING id, workflow_id, root_session_command_id, root_session_id,
+          status, payload_hash, payload_canonical
+      `;
+      if (!ready) throw new Error('Family Workflow integration was not finalized');
+      return familyWorkflowResult(ready);
+    });
+  }
+
+  async createFamilyWorkflowRootSession(input: {
+    actor: ActorContext;
+    integrationId: string;
+  }): Promise<PreparedFamilyWorkflow> {
+    return this.sql.begin(async (tx) => {
+      const [integration] = await tx<(
+        FamilyWorkflowIntegrationRow & {
+          account_id: string;
+          agent_binding_id: string;
+        }
+      )[]>`
+        SELECT id, workflow_id, root_session_command_id, root_session_id,
+          status, payload_hash, payload_canonical, account_id, agent_binding_id
+        FROM family_workflow_integrations
+        WHERE id = ${input.integrationId}
+        FOR UPDATE
+      `;
+      if (!integration || integration.account_id !== input.actor.accountId) {
+        throw new AuthorizationError();
+      }
+      if (integration.status === 'ready') {
+        if (!integration.root_session_id) throw new AuthorizationError();
+        const [existing] = await tx<{ id: string }[]>`
+          SELECT session.id
+          FROM sessions session
+          JOIN family_runtime_sessions family_session
+            ON family_session.session_id = session.id
+          JOIN accounts account ON account.id = family_session.account_id
+          JOIN agent_bindings binding ON binding.id = session.agent_binding_id
+          WHERE session.id = ${integration.root_session_id}
+            AND session.workflow_id = ${integration.workflow_id}
+            AND session.agent_binding_id = ${integration.agent_binding_id}
+            AND family_session.account_id = ${input.actor.accountId}
+            AND account.auth_subject = ${input.actor.authSubject}
+            AND account.family_status = 'active'
+            AND account.family_ref = family_session.family_ref
+            AND account.family_person_ref = family_session.family_person_ref
+            AND binding.runtime_kind = 'family-federation'
+            AND binding.status = 'ready'
+            AND binding.external_agent_ref = family_session.family_agent_ref
+        `;
+        if (!existing) throw new AuthorizationError();
+        return familyWorkflowResult(integration);
+      }
+      if (integration.status !== 'prepared' || integration.root_session_id !== null) {
+        throw new AuthorizationError();
+      }
+      const [authority] = await tx<{
+        family_ref: string;
+        family_person_ref: string;
+        external_agent_ref: string;
+      }[]>`
+        SELECT account.family_ref, account.family_person_ref,
+          binding.external_agent_ref
+        FROM accounts account
+        JOIN agent_bindings binding ON binding.id = ${integration.agent_binding_id}
+        JOIN agent_access_grants access_grant
+          ON access_grant.agent_id = binding.agent_id
+         AND access_grant.account_id = account.id
+         AND access_grant.source = 'family'
+         AND access_grant.revoked_at IS NULL
+        WHERE account.id = ${input.actor.accountId}
+          AND account.auth_subject = ${input.actor.authSubject}
+          AND account.family_status = 'active'
+          AND account.family_ref IS NOT NULL
+          AND account.family_person_ref IS NOT NULL
+          AND binding.runtime_kind = 'family-federation'
+          AND binding.external_agent_ref IS NOT NULL
+          AND binding.status = 'ready'
+        LIMIT 1
+        FOR UPDATE OF account, binding, access_grant
+      `;
+      if (!authority) throw new AuthorizationError();
+      const session = await this.createFamilySessionInTransaction(tx, {
+        actor: input.actor,
+        workflowId: integration.workflow_id,
+        agentBindingId: integration.agent_binding_id,
+        familyRef: authority.family_ref,
+        personRef: authority.family_person_ref,
+        agentRef: authority.external_agent_ref,
+        title: '主会话',
+      });
+      const [ready] = await tx<FamilyWorkflowIntegrationRow[]>`
+        UPDATE family_workflow_integrations
+        SET root_session_id = ${session.sessionId}, status = 'ready', updated_at = now()
+        WHERE id = ${integration.id} AND status = 'prepared'
+        RETURNING id, workflow_id, root_session_command_id, root_session_id,
+          status, payload_hash, payload_canonical
+      `;
+      if (!ready) throw new Error('Family Workflow root was not finalized');
+      await this.hooks.afterFamilyWorkflowRootWrite?.('integration');
+      return familyWorkflowResult(ready);
+    });
+  }
+
+  async getFamilyWorkflowSource(input: {
+    actor: ActorContext;
+    sessionId: string;
+  }) {
+    const [row] = await this.sql<{ source_projection: unknown }[]>`
+      SELECT source_projection
+      FROM family_workflow_integrations
+      WHERE root_session_id = ${input.sessionId}
+        AND account_id = ${input.actor.accountId}
+        AND status = 'ready'
+    `;
+    if (!row) return null;
+    const projection = plainRecord(row.source_projection);
+    if (!projection) {
+      throw new Error('Stored Family Workflow projection is invalid');
+    }
+    const sourceWork = plainRecord(projection.sourceWork);
+    if (
+      !sourceWork
+      || sourceWork.schemaVersion !== 'resource-ref/1.0'
+      || sourceWork.system !== 'family-ai'
+      || sourceWork.kind !== 'work'
+      || typeof sourceWork.id !== 'string'
+      || typeof sourceWork.uri !== 'string'
+      || typeof projection.sourceSequence !== 'number'
+      || typeof projection.goal !== 'string'
+      || typeof projection.summary !== 'string'
+    ) {
+      throw new Error('Stored Family Workflow projection is invalid');
+    }
+    return {
+      sourceWork: {
+        schemaVersion: 'resource-ref/1.0' as const,
+        system: 'family-ai' as const,
+        kind: 'work',
+        id: sourceWork.id,
+        uri: sourceWork.uri,
+      },
+      sourceSequence: projection.sourceSequence,
+      goal: projection.goal,
+      summary: projection.summary,
+    };
+  }
+
+  async revokeFamilyWorkflow(input: {
+    actor: ActorContext;
+    principalUri: string;
+    workflowId: string;
+  }): Promise<{ workflowId: string; status: 'revoked' }> {
+    return this.sql.begin(async (tx) => {
+      const [integration] = await tx<{ status: string }[]>`
+        SELECT status
+        FROM family_workflow_integrations
+        WHERE workflow_id = ${input.workflowId}
+          AND account_id = ${input.actor.accountId}
+          AND principal_uri = ${input.principalUri}
+        FOR UPDATE
+      `;
+      if (!integration) throw new AuthorizationError();
+      if (integration.status !== 'revoked') {
+        await tx`
+          UPDATE family_workflow_integrations
+          SET status = 'revoked', revoked_at = now(), updated_at = now()
+          WHERE workflow_id = ${input.workflowId}
+            AND account_id = ${input.actor.accountId}
+            AND principal_uri = ${input.principalUri}
+        `;
+      }
+      return { workflowId: input.workflowId, status: 'revoked' as const };
+    });
+  }
+
+  async revokeFormalFamilyWorkflowSource(input:{actor:ActorContext;workflowId:string;sourceWorkUri:string;principalUri:string}):Promise<void>{
+    const rows=await this.sql`SELECT id FROM family_workflow_integrations WHERE workflow_id=${input.workflowId} AND account_id=${input.actor.accountId} AND source_work_uri=${input.sourceWorkUri} AND principal_uri=${input.principalUri}`;
+    if(rows.length!==1)throw new AuthorizationError();
+    await this.revokeFamilyWorkflow(input);
+  }
+
+  async createSessionArtifact(
+    input: CreateSessionArtifactInput,
+  ): Promise<StoredCanvasArtifact> {
+    const contentBytes = Buffer.from(input.content, 'utf8');
+    const sha256 = createHash('sha256').update(contentBytes).digest('hex');
+    const payload = toCanonicalPayload({
+      fileName: input.fileName,
+      mediaType: input.mediaType,
+      runId: input.runId,
+      sensitivity: input.sensitivity,
+      sessionId: input.sessionId,
+      sha256,
+    });
+    return this.sql.begin(async (tx) => {
+      const authorization = await this.authorizeSession(
+        tx,
+        input.actor,
+        input.sessionId,
+        { lock: true, write: true },
+      );
+      const [run] = await tx<{ status: StoredRunStatus }[]>`
+        SELECT status::text AS status
+        FROM runs
+        WHERE id = ${input.runId}
+          AND session_id = ${input.sessionId}
+        FOR UPDATE
+      `;
+      if (!run || run.status !== 'succeeded') {
+        throw new RunStateConflictError('Artifact requires a succeeded Run');
+      }
+      const [existing] = await tx<CanvasArtifactRow[]>`
+        SELECT id, session_id, run_id, file_name, media_type, size_bytes,
+          sha256, sensitivity, payload_hash, payload_canonical, created_at
+        FROM canvas_artifacts
+        WHERE account_id = ${input.actor.accountId}
+          AND session_id = ${input.sessionId}
+          AND idempotency_key = ${input.idempotencyKey}
+        FOR UPDATE
+      `;
+      if (existing) {
+        if (!exactCommandPayloadMatches(existing, payload)) {
+          throw new CommandPayloadConflictError(input.idempotencyKey);
+        }
+        return canvasArtifactResult(existing);
+      }
+      const artifactId = randomUUID();
+      const [stored] = await tx<CanvasArtifactRow[]>`
+        INSERT INTO canvas_artifacts (
+          id, account_id, workspace_id, workflow_id, session_id, run_id,
+          idempotency_key, payload_hash, payload_canonical, file_name,
+          media_type, size_bytes, sha256, sensitivity, content
+        ) VALUES (
+          ${artifactId}, ${input.actor.accountId}, ${authorization.workspace_id},
+          ${authorization.workflow_id}, ${input.sessionId}, ${input.runId},
+          ${input.idempotencyKey}, ${payload.hash}, ${payload.text},
+          ${input.fileName}, ${input.mediaType}, ${contentBytes.byteLength},
+          ${sha256}, ${input.sensitivity}, ${input.content}
+        )
+        RETURNING id, session_id, run_id, file_name, media_type, size_bytes,
+          sha256, sensitivity, payload_hash, payload_canonical, created_at
+      `;
+      if (!stored) throw new Error('Canvas Artifact was not persisted');
+      const [sequence] = await tx<{ value: number }[]>`
+        SELECT COALESCE(MAX(aggregate_sequence), 0)::integer + 1 AS value
+        FROM domain_events
+        WHERE aggregate_type = 'session' AND aggregate_id = ${input.sessionId}
+      `;
+      await tx`
+        INSERT INTO domain_events (
+          id, account_id, workspace_id, workflow_id, session_id,
+          aggregate_type, aggregate_id, aggregate_sequence, event_type,
+          event_version, payload, occurred_at
+        ) VALUES (
+          ${randomUUID()}, ${input.actor.accountId}, ${authorization.workspace_id},
+          ${authorization.workflow_id}, ${input.sessionId}, 'session',
+          ${input.sessionId}, ${sequence?.value ?? 1}, 'canvas.artifact.ready', 1,
+          ${tx.json({
+            artifactId,
+            runId: input.runId,
+            sha256,
+            sizeBytes: contentBytes.byteLength,
+          })}, now()
+        )
+      `;
+      return canvasArtifactResult(stored);
+    });
+  }
+
   async createRootSession(input: CreateRootSessionInput): Promise<CreatedSession> {
     const payload = toCanonicalPayload({
       agentBindingId: input.agentBindingId,
@@ -2069,6 +3016,8 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     });
 
     return this.sql.begin(async (tx) => {
+      await this.lifecycleWorkflowLock(tx,input.workflowId);await this.lifecycleMutationGuard(tx,input.workflowId);
+
       const authorization = await this.authorizeWorkflow(
         tx,
         input.actor,
@@ -2100,6 +3049,15 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
       }
       if (receipt.result_payload) {
         return this.replayPreparedSession(tx, receipt, input.workflowId, 'root');
+      }
+
+      if(authorization.runtime_kind==='family-federation'){
+        const [scope]=await tx<{family_ref:string;family_person_ref:string;external_agent_ref:string}[]>`SELECT a.family_ref,a.family_person_ref,b.external_agent_ref FROM accounts a JOIN agent_bindings b ON b.id=${input.agentBindingId} WHERE a.id=${input.actor.accountId} AND a.family_status='active' AND b.runtime_kind='family-federation' AND b.status IN ('ready','degraded')`;
+        if(!scope||!scope.family_ref||!scope.family_person_ref||!scope.external_agent_ref||authorization.isolation_key!==`family-agent:${scope.external_agent_ref}`)throw new AuthorizationError();
+        const made=await this.createFamilySessionInTransaction(tx,{actor:input.actor,workflowId:input.workflowId,agentBindingId:input.agentBindingId,familyRef:scope.family_ref,personRef:scope.family_person_ref,agentRef:scope.external_agent_ref,title:input.title});
+        const result:CreatedSession={commandReceiptId:receipt.id,phase:receipt.orchestration_phase,sessionId:made.sessionId,nodeId:made.nodeId,status:'active',config:await this.loadConfig(tx,made.sessionId)};
+        await tx`UPDATE command_receipts SET completed_at=now(),result_type='session',result_id=${made.sessionId},result_payload=${tx.json(result as unknown as postgres.JSONValue)} WHERE id=${receipt.id}`;
+        return result;
       }
 
       const model = await this.loadDefaultModel(tx, authorization);
@@ -2157,19 +3115,138 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     });
   }
 
+  async getRunStatus(input:{actor:ActorContext;runId:string}):Promise<RunLifecycle.RunStatusRecord> {
+    await this.hooks.beforeRunStatusRead?.();
+    return this.sql.begin(async tx=>{
+      const authorized=await this.authorizeRun(tx,input.actor,input.runId);
+      const [row]=await tx`SELECT previous_run_id FROM runs WHERE id=${input.runId}`;
+      const [cancel]=await tx`SELECT phase,outcome FROM run_cancel_commands WHERE account_id=${input.actor.accountId} AND workflow_id=${authorized.workflow_id} AND run_id=${input.runId} ORDER BY created_at DESC,command_key DESC LIMIT 1`;
+      await this.assertSourcePermission(tx,authorized.workflow_id,authorized.session_id,false,true);
+      await this.hooks.beforeFinalRunStatusPolicyQuery?.();
+      const final=await this.authorizeRun(tx,input.actor,input.runId);
+      const [family]=final.runtime_kind==='family-federation'?await tx`SELECT result_protocol_version,state FROM family_runtime_invocations WHERE run_id=${input.runId}`:[];
+      return {...(final.runtime_kind==='family-federation'?{runtimeKind:final.runtime_kind,familyRecoveryAvailable:family?.result_protocol_version===1&&family.state==='dispatching'}:{}),workflowId:final.workflow_id,runId:input.runId,sessionId:final.session_id,status:final.status,previousRunId:row?.previous_run_id as string|null,cancellation:cancel?{phase:cancel.phase as RunLifecycle.CancellationPhase,...(cancel.outcome?{outcome:cancel.outcome as 'accepted'|'already-terminal'}:{})}:null};
+    });
+  }
+
+  private async immutableRetryPrompt(tx:postgres.TransactionSql,runId:string):Promise<string> {
+    const rows=await tx`SELECT r.id,r.session_id,r.trigger_message_id,s.workflow_id,c.payload_canonical,c.payload_hash,c.result_payload
+      FROM runs r JOIN sessions s ON s.id=r.session_id
+      JOIN command_receipts c ON c.result_id=r.id AND c.result_type='run' AND c.command_type='start-run' AND c.workflow_id=s.workflow_id
+      WHERE r.id=${runId}`;
+    if(rows.length!==1)throw new RunStateConflictError('Immutable retry snapshot unavailable');
+    const row=rows[0]!;const snapshot=plainRecord(row.result_payload);const prompt=snapshot?plainRecord(snapshot.prompt):null;
+    const canonical=plainRecord(JSON.parse(row.payload_canonical as string));
+    const payload=toCanonicalPayload(canonical);
+    if(!snapshot||!prompt||!canonical||snapshot.runId!==row.id||snapshot.sessionId!==row.session_id||snapshot.workflowId!==row.workflow_id||prompt.canvasMessageId!==row.trigger_message_id||prompt.role!=='user'||typeof prompt.content!=='string'||canonical.content!==prompt.content||canonical.sessionId!==row.session_id||payload.text!==row.payload_canonical||payload.hash!==row.payload_hash)throw new RunStateConflictError('Immutable retry snapshot invalid');
+    return prompt.content;
+  }
+
+  async getRetryRunInput(input:{actor:ActorContext;runId:string}):Promise<{sessionId:string;content:string}> {
+    return this.sql.begin(async tx=>{
+      const run=await this.authorizeRun(tx,input.actor,input.runId,{lock:true,write:true});
+      if(run.runtime_kind==='family-federation')throw new Error('runtime_capability_unsupported');
+      if(!['failed','cancelled'].includes(run.status))throw new RunStateConflictError('Retry predecessor must be failed or cancelled');
+      const content=await this.immutableRetryPrompt(tx,input.runId);
+      return {sessionId:run.session_id,content};
+    });
+  }
+
+  async claimRunCancellation(input:RunLifecycle.CancelRunCommand):Promise<RunLifecycle.CancelDispatch> {
+    return this.sql.begin(async tx=>{
+      const run=await this.authorizeRun(tx,input.actor,input.runId,{lock:true,write:true});
+      const payload=toCanonicalPayload({operation:'cancel-run',requestor:{accountId:input.actor.accountId,authSubject:input.actor.authSubject},runId:input.runId});
+      await tx`INSERT INTO run_cancel_commands(account_id,workflow_id,session_id,command_key,run_id,payload_canonical,payload_hash) VALUES(${input.actor.accountId},${run.workflow_id},${run.session_id},${input.commandId},${input.runId},${payload.text},${payload.hash}) ON CONFLICT DO NOTHING`;
+      const [receipt]=await tx`SELECT * FROM run_cancel_commands WHERE account_id=${input.actor.accountId} AND workflow_id=${run.workflow_id} AND operation='cancel-run' AND command_key=${input.commandId} FOR UPDATE`;
+      if(!receipt||receipt.payload_hash!==payload.hash||receipt.payload_canonical!==payload.text)throw new CommandPayloadConflictError(input.commandId);
+      let claimed=false;let phase=receipt.phase as RunLifecycle.CancellationPhase;
+      const [inflight]=await tx`SELECT phase,outcome FROM run_cancel_commands WHERE workflow_id=${run.workflow_id} AND run_id=${input.runId} AND (account_id<>${input.actor.accountId} OR command_key<>${input.commandId}) AND phase IN ('dispatched','unknown','acknowledged') ORDER BY created_at LIMIT 1`;
+      if(phase==='requested' && inflight){
+        phase=inflight.phase==='acknowledged'?'acknowledged':'unknown';
+        await tx`UPDATE run_cancel_commands SET phase=${phase},outcome=${phase==='acknowledged'?inflight.outcome:null},updated_at=now() WHERE account_id=${input.actor.accountId} AND workflow_id=${run.workflow_id} AND command_key=${input.commandId} AND phase='requested'`;
+      }
+      if((phase==='requested'||run.runtime_kind==='family-federation'&&phase==='unknown') && (run.runtime_run_ref!==null||run.runtime_kind==='family-federation')){
+        const changed=await tx`UPDATE run_cancel_commands SET phase='dispatched',updated_at=now() WHERE account_id=${input.actor.accountId} AND workflow_id=${run.workflow_id} AND operation='cancel-run' AND command_key=${input.commandId} AND phase IN ('requested','unknown') RETURNING command_key`;
+        claimed=changed.length===1;if(claimed)phase='dispatched';
+      }
+      return {commandId:input.commandId,runId:input.runId,claimed,phase,context:{actor:input.actor,workflowId:run.workflow_id,sessionId:run.session_id,runId:run.run_id,status:run.status,binding:parseRuntimeBindingSnapshot(run.runtime_binding_snapshot),externalSessionRef:run.runtime_session_external_ref,externalRunRef:run.runtime_run_ref}};
+    });
+  }
+
+  async finishRunCancellation(input:RunLifecycle.CancelRunCommand & {phase:'acknowledged'|'not_applied'|'unknown';outcome?:'accepted'|'already-terminal'}):Promise<void> {
+    await this.sql.begin(async tx=>{
+      const run=await this.authorizeRun(tx,input.actor,input.runId,{lock:true,write:true});
+      await tx`UPDATE run_cancel_commands SET phase=${input.phase},outcome=${input.outcome??null},updated_at=now() WHERE account_id=${input.actor.accountId} AND workflow_id=${run.workflow_id} AND operation='cancel-run' AND command_key=${input.commandId} AND run_id=${input.runId} AND phase='dispatched'`;
+    });
+  }
+
+  async listRequestedCancellations(input:{actor:ActorContext;runId:string}):Promise<Array<{actor:ActorContext;commandId:string}>> {
+    return this.sql.begin(async tx=>{
+      const run=await this.authorizeRun(tx,input.actor,input.runId,{write:true});
+      const rows=await tx`SELECT account_id,command_key,payload_canonical,payload_hash FROM run_cancel_commands WHERE workflow_id=${run.workflow_id} AND run_id=${input.runId} AND phase='requested' ORDER BY created_at,account_id,command_key`;
+      const descriptors:Array<{actor:ActorContext;commandId:string}>=[];
+      for(const row of rows){
+        const record=plainRecord(JSON.parse(row.payload_canonical as string));const canonical=toCanonicalPayload(record);
+        if(!record||canonical.text!==row.payload_canonical||canonical.hash!==row.payload_hash||record.operation!=='cancel-run'||record.runId!==input.runId)throw new RunStateConflictError('Cancellation requestor snapshot invalid');
+        // Historical intents without frozen requestor identity remain pending.
+        if(hasExactKeys(record,['operation','runId']))continue;
+        const requestor=plainRecord(record.requestor);
+        if(!hasExactKeys(record,['operation','requestor','runId'])||!requestor||!hasExactKeys(requestor,['accountId','authSubject'])||requestor.accountId!==row.account_id||typeof requestor.authSubject!=='string')throw new RunStateConflictError('Cancellation requestor snapshot invalid');
+        descriptors.push({actor:{accountId:row.account_id as string,authSubject:requestor.authSubject},commandId:row.command_key as string});
+      }
+      return descriptors;
+    });
+  }
+
   async prepareRun(input: PrepareRunInput): Promise<PreparedRun> {
     return this.sql.begin(async (tx) => {
+      const [lifecycleScope]=await tx`SELECT workflow_id FROM sessions WHERE id=${input.sessionId}`;if(!lifecycleScope)throw new AuthorizationError();await this.lifecycleWorkflowLock(tx,lifecycleScope.workflow_id as string);await this.lifecycleMutationGuard(tx,lifecycleScope.workflow_id as string,input.sessionId);
+
       const authorization = await this.authorizeSession(
         tx,
         input.actor,
         input.sessionId,
         { lock: true, write: true },
       );
-      const payload = toCanonicalPayload({
-        sessionId: input.sessionId,
-        idempotencyKey: input.idempotencyKey,
-        content: input.content,
-      });
+      const familyRuntime = authorization.runtime_kind === 'family-federation';
+      if (familyRuntime && !validFamilyPrompt(input.content)) {
+        throw new RunStateConflictError('Family prompt is not persistable');
+      }
+      let familyScope: FamilyPrepareScopeRow | null = null;
+      if (familyRuntime) {
+        const [scope] = await tx<FamilyPrepareScopeRow[]>`
+          SELECT family_session.family_ref, family_session.family_person_ref,
+            family_session.family_agent_ref, family_session.local_session_ref,
+            family_session.external_session_ref, access_grant.family_service_ref
+          FROM family_runtime_sessions family_session
+          JOIN agent_bindings binding
+            ON binding.id = family_session.agent_binding_id
+           AND binding.external_agent_ref = family_session.family_agent_ref
+          JOIN agent_access_grants access_grant
+            ON access_grant.agent_id = binding.agent_id
+           AND access_grant.account_id = family_session.account_id
+           AND access_grant.source = 'family'
+           AND access_grant.revoked_at IS NULL
+          WHERE family_session.session_id = ${input.sessionId}
+            AND family_session.account_id = ${input.actor.accountId}
+            AND family_session.agent_binding_id = ${authorization.agent_binding_id}
+          FOR SHARE OF family_session, access_grant
+        `;
+        if (!scope) throw new AuthorizationError();
+        familyScope = scope;
+      }
+      const payload = familyScope === null
+        ? toCanonicalPayload({
+            sessionId: input.sessionId,
+            idempotencyKey: input.idempotencyKey,
+            content: input.content,
+            ...(input.previousRunId?{previousRunId:input.previousRunId}:{}),
+          })
+        : toCanonicalPayload({
+            idempotencyKey: input.idempotencyKey,
+            promptSha256: familyPromptSha256(input.content),
+            sessionId: input.sessionId,
+          });
 
       const proposedReceiptId = randomUUID();
       await tx`
@@ -2215,16 +3292,29 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
             session.workflow_id, message.id AS message_id,
             message.session_id AS message_session_id,
             message.workflow_id AS message_workflow_id,
-            message.role::text AS message_role, message.content AS message_content,
+            message.role::text AS message_role, message.status AS message_status,
+            message.actor_account_id AS message_actor_account_id,
+            message.content AS message_content,
             run.runtime_binding_snapshot AS binding_snapshot,
             run.runtime_session_external_ref AS external_session_ref,
-            run.expected_history_digest
+            run.expected_history_digest,
+            family_invocation.command_receipt_id AS family_command_receipt_id,
+            family_invocation.prompt_message_id AS family_prompt_message_id,
+            family_invocation.prompt_sha256 AS family_prompt_sha256,
+            family_invocation.service_ref AS family_service_ref,
+            family_invocation.product AS family_product,
+            family_invocation.family_ref AS family_ref,
+            family_invocation.family_person_ref AS family_person_ref,
+            family_invocation.family_agent_ref AS family_agent_ref,
+            family_invocation.local_session_ref AS family_local_session_ref
           FROM runs run
           JOIN sessions session ON session.id = run.session_id
           JOIN messages message
             ON message.id = run.trigger_message_id
            AND message.session_id = run.session_id
            AND message.workflow_id = session.workflow_id
+          LEFT JOIN family_runtime_invocations family_invocation
+            ON family_invocation.run_id = run.id
           WHERE run.id = ${receipt.result_id}
             AND run.session_id = ${input.sessionId}
         `;
@@ -2255,15 +3345,30 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
       if (!session || session.status !== 'active') {
         throw new Error('Session must be active to prepare a Run');
       }
-      if (
-        session.runtime_session_ref_id === null
-        || session.external_session_ref === null
-      ) {
-        throw new Error('Session has no active primary Runtime reference');
-      }
-      const historyDigest = session.runtime_metadata?.historyDigest;
-      if (typeof historyDigest !== 'string') {
-        throw new Error('Session Runtime reference has no history digest');
+      let historyDigest: string | null;
+      if (familyRuntime) {
+        const [blocked] = await tx<{ run_id: string }[]>`
+          SELECT invocation.run_id
+          FROM family_runtime_invocations invocation
+          JOIN runs existing_run ON existing_run.id = invocation.run_id
+          WHERE existing_run.session_id = ${input.sessionId}
+            AND invocation.state = 'dispatching'
+          LIMIT 1
+        `;
+        if (blocked) throw new ActiveRunConflictError(input.sessionId);
+        historyDigest = null;
+      } else {
+        if (
+          session.runtime_session_ref_id === null
+          || session.external_session_ref === null
+        ) {
+          throw new Error('Session has no active primary Runtime reference');
+        }
+        const digest = session.runtime_metadata?.historyDigest;
+        if (typeof digest !== 'string') {
+          throw new Error('Session Runtime reference has no history digest');
+        }
+        historyDigest = digest;
       }
 
       const [idempotentRun] = await tx<{ id: string }[]>`
@@ -2316,6 +3421,11 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
       `;
       if (!nextMessage) throw new Error('Next Session Message ordinal is unavailable');
 
+      if(input.previousRunId){
+        const previous=await this.authorizeRun(tx,input.actor,input.previousRunId,{lock:true,write:true});
+        const content=await this.immutableRetryPrompt(tx,input.previousRunId);
+        if(previous.session_id!==input.sessionId || !['failed','cancelled'].includes(previous.status) || content!==input.content)throw new RunStateConflictError('Retry predecessor or immutable prompt conflict');
+      }
       const canvasMessageId = randomUUID();
       await tx`
         INSERT INTO messages (
@@ -2344,20 +3454,54 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
       await tx`
         INSERT INTO runs (
           id, session_id, agent_binding_id, config_revision_id,
-          trigger_message_id, idempotency_key, status,
+          trigger_message_id, idempotency_key, previous_run_id, status,
           runtime_session_ref_id, runtime_session_external_ref,
           expected_history_digest, runtime_binding_snapshot,
           model_snapshot, tool_policy_snapshot, context_policy_snapshot
         ) VALUES (
           ${runId}, ${input.sessionId}, ${authorization.agent_binding_id}, ${config.id},
-          ${canvasMessageId}, ${input.idempotencyKey}, 'queued',
-          ${session.runtime_session_ref_id}, ${session.external_session_ref},
+          ${canvasMessageId}, ${input.idempotencyKey}, ${input.previousRunId??null}, 'queued',
+          ${familyRuntime ? null : session.runtime_session_ref_id},
+          ${familyRuntime ? null : session.external_session_ref},
           ${historyDigest}, ${tx.json(binding as unknown as postgres.JSONValue)},
           ${tx.json(model)},
           ${tx.json(toolPolicy as unknown as postgres.JSONValue)},
           ${tx.json(context as unknown as postgres.JSONValue)}
         )
       `;
+
+      if (familyScope) {
+        const invocationRef = `invocation:${randomUUID()}`;
+        const correlationRef = `correlation:${randomUUID()}`;
+        const requestSha256 = familyRequestHash({
+          invocationRef,
+          correlationRef,
+          serviceRef: familyScope.family_service_ref,
+          familyRef: familyScope.family_ref,
+          personRef: familyScope.family_person_ref,
+          agentRef: familyScope.family_agent_ref,
+          localSessionRef: familyScope.local_session_ref,
+          requestedExternalSessionRef: familyScope.external_session_ref,
+          prompt: input.content,
+          timeoutMs: familyRunTimeoutMs,
+        });
+        await tx`
+          INSERT INTO family_runtime_invocations(
+            run_id, session_id, invocation_ref, correlation_ref, request_sha256,
+            service_ref, product, family_ref, family_person_ref,
+            family_agent_ref, local_session_ref, timeout_ms, state,
+            requested_external_session_ref, command_receipt_id,
+            prompt_message_id, prompt_sha256, result_protocol_version
+          ) VALUES(
+            ${runId}, ${input.sessionId}, ${invocationRef}, ${correlationRef},
+            ${requestSha256}, ${familyScope.family_service_ref}, 'canvas',
+            ${familyScope.family_ref}, ${familyScope.family_person_ref},
+            ${familyScope.family_agent_ref}, ${familyScope.local_session_ref},
+            ${familyRunTimeoutMs}, 'prepared', ${familyScope.external_session_ref},
+            ${receipt.id}, ${canvasMessageId}, ${familyPromptSha256(input.content)}, 1
+          )
+        `;
+      }
 
       const result: PreparedRun = {
         commandReceiptId: receipt.id,
@@ -2373,23 +3517,423 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
         },
         runtime: {
           binding,
-          externalSessionRef: session.external_session_ref,
+          externalSessionRef: familyRuntime ? null : session.external_session_ref,
           expectedHistoryDigest: historyDigest,
           model,
           toolPolicy,
           context,
         },
+        ...(familyScope === null
+          ? {}
+          : {
+              family: {
+                serviceRef: familyScope.family_service_ref,
+                product: 'canvas' as const,
+                familyRef: familyScope.family_ref,
+                personRef: familyScope.family_person_ref,
+                agentRef: familyScope.family_agent_ref,
+                localSessionRef: familyScope.local_session_ref,
+              },
+            }),
       };
+      const persistedResult = familyScope === null
+        ? result
+        : {
+            familyRunResultVersion: 1,
+            commandReceiptId: result.commandReceiptId,
+            workflowId: result.workflowId,
+            sessionId: result.sessionId,
+            runId: result.runId,
+            messageId: canvasMessageId,
+          };
       await tx`
         UPDATE command_receipts
         SET result_type = 'run', result_id = ${runId},
-          result_payload = ${tx.json(result as unknown as postgres.JSONValue)}
+          result_payload = ${tx.json(persistedResult as unknown as postgres.JSONValue)}
         WHERE id = ${receipt.id}
       `;
       return result;
     }).catch((error: unknown) => {
       throw mapRunConstraintError(error, input);
     });
+  }
+
+  async beginFamilyDispatch(input: {
+    actor: ActorContext;
+    runId: string;
+    requestedAt: string;
+  }): Promise<FamilyDispatchFacts & {dispatchPermit: 'acquired' | 'observe'}> {
+    if (!exactIsoTimestamp(input.requestedAt)) {
+      throw new RunStateConflictError('Family dispatch timestamp is invalid');
+    }
+    return this.sql.begin(async (tx) => {
+      const row = await this.loadFamilyDispatchRow(tx, input.actor, input.runId, true);
+      if (row.result_protocol_version !== 1) throw new RunStateConflictError('Legacy Family invocation is not recoverable by durable-v1');
+      if (row.state === 'dispatching') return {...mapFamilyDispatchFacts(row), dispatchPermit: 'observe'};
+      if (row.state !== 'prepared') {
+        throw new RunStateConflictError('Family invocation is terminal');
+      }
+      const uncertainUntil = new Date(
+        Date.parse(input.requestedAt) + row.timeout_ms + 35_000,
+      ).toISOString();
+      await tx`
+        UPDATE family_runtime_invocations
+        SET state = 'dispatching', requested_at = ${input.requestedAt},
+          uncertain_until = ${uncertainUntil}, updated_at = now()
+        WHERE run_id = ${input.runId} AND state = 'prepared'
+      `;
+      await tx`
+        UPDATE runs SET status = 'running', started_at = ${input.requestedAt}
+        WHERE id = ${input.runId} AND status = 'queued'
+      `;
+      await tx`
+        UPDATE command_receipts SET orchestration_phase = 'runtime_dispatched'
+        WHERE result_type = 'run' AND result_id = ${input.runId}
+          AND orchestration_phase = 'canvas_prepared'
+      `;
+      return {...mapFamilyDispatchFacts({
+        ...row,
+        state: 'dispatching',
+        requested_at: new Date(input.requestedAt),
+        uncertain_until: new Date(uncertainUntil),
+      }), dispatchPermit: 'acquired'};
+    });
+  }
+
+  async getFamilyRunControlFacts(input:{actor:ActorContext;runId:string}):Promise<FamilyDispatchFacts>{
+    return this.sql.begin(async tx=>mapFamilyDispatchFacts(await this.loadFamilyDispatchRow(tx,input.actor,input.runId,false)));
+  }
+
+  async getFamilyDispatchFacts(input: {
+    actor: ActorContext;
+    runId: string;
+  }): Promise<FamilyDispatchFacts> {
+    return this.sql.begin(async (tx) => {
+      const row = await this.loadFamilyDispatchRow(tx, input.actor, input.runId, false);
+      if (row.state !== 'dispatching') {
+        throw new RunStateConflictError('Family invocation is not dispatching');
+      }
+      return mapFamilyDispatchFacts(row);
+    });
+  }
+
+  async finalizeFamilyRun(input: {
+    actor: ActorContext;
+    runId: string;
+    completion: FamilyInvocationCompletion;
+  }): Promise<{ runId: string; status: 'succeeded' | 'failed' }> {
+    if (
+      !exactIsoTimestamp(input.completion.completedAt)
+      || !externalSessionRefPattern.test(input.completion.externalSessionRef)
+      || input.completion.output.length > 120_000
+    ) {
+      throw new RunStateConflictError('Family completion is invalid');
+    }
+    return this.sql.begin(async (tx) => {
+      const row = await this.loadFamilyDispatchRow(tx, input.actor, input.runId, true);
+      const completion = input.completion;
+      if (
+        completion.invocationRef !== row.invocation_ref
+        || completion.correlationRef !== row.correlation_ref
+        || completion.product !== row.product
+        || completion.familyRef !== row.family_ref
+        || completion.personRef !== row.family_person_ref
+        || completion.agentRef !== row.family_agent_ref
+        || completion.localSessionRef !== row.local_session_ref
+      ) {
+        throw new AuthorizationError();
+      }
+      const resultSha256 = createHash("sha256").update(toCanonicalPayload(completion).bytes).digest("hex");
+      if (row.state === 'succeeded') {
+        if (row.result_protocol_version === 1 && row.result_sha256 !== resultSha256) throw new RunStateConflictError('Family result content conflict');
+        return { runId: input.runId, status: 'succeeded' };
+      }
+      if (row.state === 'failed') {
+        return { runId: input.runId, status: 'failed' };
+      }
+      if (row.state !== 'dispatching') {
+        throw new RunStateConflictError('Family invocation is not dispatching');
+      }
+      if (completion.status !== 'succeeded') {
+        const errorCode = `FAMILY_${completion.status.toUpperCase()}`;
+        await tx`
+          UPDATE family_runtime_invocations SET state = 'failed',
+            safe_error_code = ${errorCode}, completed_at = ${completion.completedAt},
+            updated_at = now()
+          WHERE run_id = ${input.runId}
+        `;
+        await this.hooks.afterFamilyFinalizeWrite?.('invocation');
+        await tx`
+          UPDATE runs SET status = 'failed', error_code = ${errorCode},
+            completed_at = ${completion.completedAt}
+          WHERE id = ${input.runId}
+        `;
+        await this.hooks.afterFamilyFinalizeWrite?.('run');
+        const eventPayload = { status: 'failed', errorCode };
+        await tx`
+          INSERT INTO run_events(
+            id, run_id, sequence, event_type, payload, runtime_event_key,
+            event_fingerprint, occurred_at
+          ) VALUES(
+            ${randomUUID()}, ${input.runId}, 1, 'run.failed',
+            ${tx.json(eventPayload)}, ${`family:${row.invocation_ref}:terminal`},
+            ${toCanonicalPayload(eventPayload).hash}, ${completion.completedAt}
+          )
+        `;
+        await this.hooks.afterFamilyFinalizeWrite?.('run-event');
+        await tx`
+          UPDATE command_receipts SET orchestration_phase = 'terminal_failure',
+            last_error = ${errorCode}, completed_at = ${completion.completedAt}
+          WHERE result_type = 'run' AND result_id = ${input.runId}
+        `;
+        await this.hooks.afterFamilyFinalizeWrite?.('receipt');
+        return { runId: input.runId, status: 'failed' };
+      }
+
+      const [run] = await tx<{ session_id: string; agent_binding_id: string; agent_id: string }[]>`
+        SELECT run.session_id, run.agent_binding_id, binding.agent_id
+        FROM runs run JOIN agent_bindings binding ON binding.id = run.agent_binding_id
+        WHERE run.id = ${input.runId}
+      `;
+      if (!run) throw new AuthorizationError();
+      await tx`
+        INSERT INTO session_runtime_refs(
+          id, session_id, agent_binding_id, external_session_ref,
+          runtime_version, is_primary, status, metadata
+        ) VALUES(
+          ${randomUUID()}, ${run.session_id}, ${run.agent_binding_id},
+          ${completion.externalSessionRef}, 'family-federation-v1', true, 'active',
+          '{"historyAuthority":"external","localHistoryDigest":null}'::jsonb
+        ) ON CONFLICT(external_session_ref) DO NOTHING
+      `;
+      const [runtimeRef] = await tx<{ id: string; session_id: string; agent_binding_id: string }[]>`
+        SELECT id, session_id, agent_binding_id FROM session_runtime_refs
+        WHERE external_session_ref = ${completion.externalSessionRef}
+          AND metadata = '{"historyAuthority":"external","localHistoryDigest":null}'::jsonb
+      `;
+      if (
+        !runtimeRef
+        || runtimeRef.session_id !== run.session_id
+        || runtimeRef.agent_binding_id !== run.agent_binding_id
+      ) throw new RunStateConflictError('Family external Session lineage conflict');
+      await this.hooks.afterFamilyFinalizeWrite?.('runtime-ref');
+      const [familySession] = await tx<{ session_id: string }[]>`
+        UPDATE family_runtime_sessions SET state = 'bound',
+          external_session_ref = ${completion.externalSessionRef}, updated_at = now()
+        WHERE session_id = ${run.session_id}
+          AND (state = 'unbound' OR external_session_ref = ${completion.externalSessionRef})
+        RETURNING session_id
+      `;
+      if (!familySession) throw new RunStateConflictError('Family Session lineage conflict');
+      await this.hooks.afterFamilyFinalizeWrite?.('family-session');
+      await tx`
+        UPDATE family_runtime_invocations SET state = 'succeeded',
+          result_sha256 = ${resultSha256},
+          result_external_session_ref = ${completion.externalSessionRef},
+          completed_at = ${completion.completedAt}, updated_at = now()
+        WHERE run_id = ${input.runId} AND state = 'dispatching'
+      `;
+      await this.hooks.afterFamilyFinalizeWrite?.('invocation');
+      await tx`
+        UPDATE runs SET status = 'succeeded', runtime_session_ref_id = ${runtimeRef.id},
+          runtime_session_external_ref = ${completion.externalSessionRef},
+          expected_history_digest = NULL, completed_at = ${completion.completedAt}
+        WHERE id = ${input.runId}
+      `;
+      await this.hooks.afterFamilyFinalizeWrite?.('run');
+      const eventPayload = { status: 'succeeded' };
+      const eventCanonical = toCanonicalPayload(eventPayload);
+      await tx`
+        INSERT INTO run_events(
+          id, run_id, sequence, event_type, payload, runtime_event_key,
+          event_fingerprint, occurred_at
+        ) VALUES(
+          ${randomUUID()}, ${input.runId}, 1, 'run.completed',
+          ${tx.json(eventPayload)}, ${`family:${row.invocation_ref}:terminal`},
+          ${eventCanonical.hash}, ${completion.completedAt}
+        )
+      `;
+      await this.hooks.afterFamilyFinalizeWrite?.('run-event');
+      const [nextMessage] = await tx<{ ordinal: number }[]>`
+        UPDATE sessions SET transcript_version = transcript_version + 1, updated_at = now()
+        WHERE id = ${run.session_id}
+        RETURNING (transcript_version - 1)::integer AS ordinal
+      `;
+      await tx`
+        INSERT INTO messages(
+          id, workflow_id, session_id, run_id, ordinal, role,
+          actor_agent_id, content, status, source_runtime_event_key
+        ) SELECT ${randomUUID()}, session.workflow_id, session.id, ${input.runId},
+          ${nextMessage?.ordinal}, 'assistant', ${run.agent_id},
+          ${tx.json(completion.output)}, 'completed',
+          ${`family:${row.invocation_ref}:message`}
+        FROM sessions session WHERE session.id = ${run.session_id}
+      `;
+      await this.hooks.afterFamilyFinalizeWrite?.('assistant-message');
+      await tx`
+        UPDATE command_receipts SET orchestration_phase = 'runtime_known',
+          external_resource_kind = 'run',
+          external_resource_ref = ${row.invocation_ref}
+        WHERE result_type = 'run' AND result_id = ${input.runId}
+          AND orchestration_phase = 'runtime_dispatched'
+      `;
+      await tx`
+        UPDATE command_receipts SET orchestration_phase = 'attached',
+          completed_at = ${completion.completedAt}
+        WHERE result_type = 'run' AND result_id = ${input.runId}
+          AND orchestration_phase = 'runtime_known'
+      `;
+      await this.hooks.afterFamilyFinalizeWrite?.('receipt');
+      return { runId: input.runId, status: 'succeeded' };
+    });
+  }
+
+  async reconcileFamilyRun(input: {
+    actor: ActorContext;
+    runId: string;
+    recovery: FamilyInvocationRecovery;
+  }): Promise<{
+    runId: string;
+    state: 'reconciling' | 'failed' | 'result_unavailable';
+  }> {
+    return this.sql.begin(async (tx) => {
+      const row = await this.loadFamilyDispatchRow(tx, input.actor, input.runId, true);
+      if (row.state !== 'dispatching') {
+        if (row.state === 'result_unavailable') {
+          return { runId: input.runId, state: 'result_unavailable' };
+        }
+        if (row.state === 'failed') return { runId: input.runId, state: 'failed' };
+        throw new RunStateConflictError('Family invocation is not dispatching');
+      }
+      if (input.recovery.status === 'accepted' || input.recovery.status === 'not_found') {
+        const recoveryMarker = input.recovery.status === 'accepted'
+          ? 'family_recovery_accepted'
+          : 'family_recovery_not_found';
+        await tx`
+          UPDATE runs SET status = 'reconciling', error_message = ${recoveryMarker}
+          WHERE id = ${input.runId} AND status IN ('queued', 'running', 'reconciling')
+        `;
+        return { runId: input.runId, state: 'reconciling' };
+      }
+      if (input.recovery.status === 'failed') {
+        if (
+          !exactIsoTimestamp(input.recovery.completedAt)
+          || !safeErrorCodePattern.test(input.recovery.errorCode)
+        ) throw new RunStateConflictError('Family recovery failure is invalid');
+        await tx`
+          UPDATE family_runtime_invocations SET state = 'failed',
+            safe_error_code = ${input.recovery.errorCode},
+            completed_at = ${input.recovery.completedAt}, updated_at = now()
+          WHERE run_id = ${input.runId}
+        `;
+        await tx`
+          UPDATE runs SET status = 'failed', error_code = ${input.recovery.errorCode},
+            completed_at = ${input.recovery.completedAt}
+          WHERE id = ${input.runId}
+        `;
+        const eventPayload = { status: 'failed', errorCode: input.recovery.errorCode };
+        await tx`
+          INSERT INTO run_events(
+            id, run_id, sequence, event_type, payload, runtime_event_key,
+            event_fingerprint, occurred_at
+          ) VALUES(
+            ${randomUUID()}, ${input.runId}, 1, 'run.failed',
+            ${tx.json(eventPayload)}, ${`family:${row.invocation_ref}:terminal`},
+            ${toCanonicalPayload(eventPayload).hash}, ${input.recovery.completedAt}
+          )
+        `;
+        await tx`
+          UPDATE command_receipts SET orchestration_phase = 'terminal_failure',
+            last_error = ${input.recovery.errorCode},
+            completed_at = ${input.recovery.completedAt}
+          WHERE result_type = 'run' AND result_id = ${input.runId}
+        `;
+        return { runId: input.runId, state: 'failed' };
+      }
+      if (
+        !exactIsoTimestamp(input.recovery.completedAt)
+        || !externalSessionRefPattern.test(input.recovery.externalSessionRef)
+        || input.recovery.outputAvailable !== false
+      ) throw new RunStateConflictError('Family recovery success is invalid');
+      const [run] = await tx<{ session_id: string; agent_binding_id: string }[]>`
+        SELECT session_id, agent_binding_id FROM runs WHERE id = ${input.runId}
+      `;
+      if (!run) throw new AuthorizationError();
+      await tx`
+        INSERT INTO session_runtime_refs(
+          id, session_id, agent_binding_id, external_session_ref,
+          runtime_version, is_primary, status, metadata
+        ) VALUES(
+          ${randomUUID()}, ${run.session_id}, ${run.agent_binding_id},
+          ${input.recovery.externalSessionRef}, 'family-federation-v1', true, 'active',
+          '{"historyAuthority":"external","localHistoryDigest":null}'::jsonb
+        ) ON CONFLICT(external_session_ref) DO NOTHING
+      `;
+      const [runtimeRef] = await tx<{ id: string; session_id: string; agent_binding_id: string }[]>`
+        SELECT id, session_id, agent_binding_id FROM session_runtime_refs
+        WHERE external_session_ref = ${input.recovery.externalSessionRef}
+          AND metadata = '{"historyAuthority":"external","localHistoryDigest":null}'::jsonb
+      `;
+      if (!runtimeRef || runtimeRef.session_id !== run.session_id
+        || runtimeRef.agent_binding_id !== run.agent_binding_id) {
+        throw new RunStateConflictError('Family recovery lineage conflict');
+      }
+      await tx`
+        UPDATE family_runtime_sessions SET state = 'bound',
+          external_session_ref = ${input.recovery.externalSessionRef}, updated_at = now()
+        WHERE session_id = ${run.session_id}
+          AND (state = 'unbound' OR external_session_ref = ${input.recovery.externalSessionRef})
+      `;
+      await tx`
+        UPDATE family_runtime_invocations SET state = 'result_unavailable',
+          result_external_session_ref = ${input.recovery.externalSessionRef},
+          completed_at = ${input.recovery.completedAt}, updated_at = now()
+        WHERE run_id = ${input.runId}
+      `;
+      await tx`
+        UPDATE runs SET status = 'result_unavailable',
+          runtime_session_ref_id = ${runtimeRef.id},
+          runtime_session_external_ref = ${input.recovery.externalSessionRef},
+          expected_history_digest = NULL, completed_at = ${input.recovery.completedAt}
+        WHERE id = ${input.runId}
+      `;
+      const eventPayload = { status: 'result_unavailable', outputAvailable: false };
+      await tx`
+        INSERT INTO run_events(
+          id, run_id, sequence, event_type, payload, runtime_event_key,
+          event_fingerprint, occurred_at
+        ) VALUES(
+          ${randomUUID()}, ${input.runId}, 1, 'run.result_unavailable',
+          ${tx.json(eventPayload)}, ${`family:${row.invocation_ref}:terminal`},
+          ${toCanonicalPayload(eventPayload).hash}, ${input.recovery.completedAt}
+        )
+      `;
+      await tx`
+        INSERT INTO session_transcript_gaps(id, session_id, run_id, kind)
+        VALUES(${randomUUID()}, ${run.session_id}, ${input.runId}, 'family_result_unavailable')
+      `;
+      await tx`
+        UPDATE command_receipts SET orchestration_phase = 'runtime_known',
+          external_resource_kind = 'run', external_resource_ref = ${row.invocation_ref}
+        WHERE result_type = 'run' AND result_id = ${input.runId}
+          AND orchestration_phase IN ('runtime_dispatched', 'reconciling')
+      `;
+      await tx`
+        UPDATE command_receipts SET orchestration_phase = 'attached',
+          completed_at = ${input.recovery.completedAt}
+        WHERE result_type = 'run' AND result_id = ${input.runId}
+          AND orchestration_phase = 'runtime_known'
+      `;
+      return { runId: input.runId, state: 'result_unavailable' };
+    });
+  }
+
+  private async richAnchorSnapshot(tx:postgres.TransactionSql,actor:ActorContext,workflowId:string,selector:RichDocumentSelector,sourceRevisionId:string,write=false){
+    const [link]=await tx`SELECT l.family_ref,l.person_ref,l.account_id,a.auth_subject FROM family_workflow_links l JOIN workflows w ON w.id=l.workflow_id JOIN accounts a ON a.id=l.account_id WHERE l.workflow_id=${workflowId} AND l.status='active' AND l.account_id=${actor.accountId} AND w.created_by_account_id=l.account_id`;
+    if(!link||link.auth_subject!==actor.authSubject||![canonicalIntegrationJson({familyRef:link.family_ref,personRef:link.person_ref}),`family-person:${link.person_ref}`].includes(actor.authSubject))throw new AuthorizationError();
+    const snapshot=await acceptedDocumentSnapshot(tx,{familyRef:String(link.family_ref),personRef:String(link.person_ref)},{protocolVersion:1,workflowId,proposalId:selector.proposalId,artifactId:selector.artifactId,artifactHash:selector.artifactHash},write);
+    if(snapshot.acceptedTrunkRevisionId!==sourceRevisionId)throw new CommandPayloadConflictError(selector.proposalId,'Rich locator Trunk revision mismatch');
+    await validateRichDocumentSelector(snapshot,selector);return snapshot;
   }
 
   async prepareAnchoredSession(
@@ -2405,6 +3949,8 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     const payload = toCanonicalPayload(command);
 
     return this.sql.begin(async (tx) => {
+      await this.lifecycleWorkflowLock(tx,input.command.workflowId);await this.lifecycleMutationGuard(tx,input.command.workflowId);
+
       const authorization = await this.authorizeWorkflow(
         tx,
         input.actor,
@@ -2418,6 +3964,13 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
         FOR SHARE
       `;
       if (!sourceRevision) throw new Error('Anchor lineage is invalid across Workflow');
+      if(command.anchor.selector.kind!=='text-quote'){
+        const selector=RichDocumentSelectorSchema.parse(command.anchor.selector);
+        const snapshot=await this.richAnchorSnapshot(tx,input.actor,command.workflowId,selector,command.sourceRevisionId,true);
+        const [workflow]=await tx`SELECT current_trunk_revision_id FROM workflows WHERE id=${command.workflowId}`;
+        if(workflow?.current_trunk_revision_id!==command.sourceRevisionId)throw new CommandPayloadConflictError(command.commandId,'Rich anchor requires the exact current accepted Trunk revision');
+        await this.lifecycleMutationGuard(tx,command.workflowId,snapshot.source.sessionId);
+      }
       if (!containsExactStructuredText(sourceRevision.content, command.anchor.selector.exact)) {
         throw new Error('Anchor selector exact text does not match the source Trunk revision');
       }
@@ -2446,6 +3999,27 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
       }
       if (receipt.result_payload) {
         return this.replayPreparedSession(tx, receipt, command.workflowId, 'anchor');
+      }
+
+      if(authorization.runtime_kind==='family-federation'){
+        const [scope]=await tx<{family_ref:string;family_person_ref:string;external_agent_ref:string}[]>`
+          SELECT a.family_ref,a.family_person_ref,b.external_agent_ref FROM accounts a
+          JOIN agent_bindings b ON b.id=${command.agentBindingId} AND b.runtime_kind='family-federation' AND b.status='ready'
+          JOIN agent_access_grants g ON g.account_id=a.id AND g.agent_id=b.agent_id AND g.source='family' AND g.revoked_at IS NULL
+          WHERE a.id=${input.actor.accountId} AND a.auth_subject=${input.actor.authSubject} AND a.family_status='active'
+          AND a.family_ref IS NOT NULL AND a.family_person_ref IS NOT NULL AND b.external_agent_ref IS NOT NULL
+          FOR SHARE OF a,b,g`;
+        if(!scope)throw new AuthorizationError();
+        const anchorId=randomUUID();
+        await tx`INSERT INTO branch_anchors(id,workflow_id,source_kind,context_trunk_revision_id,source_trunk_revision_id,selector,quote,created_by_account_id)
+          VALUES(${anchorId},${command.workflowId},'trunk_revision',${command.sourceRevisionId},${command.sourceRevisionId},${tx.json(command.anchor.selector as unknown as postgres.JSONValue)},${command.anchor.selector.exact},${input.actor.accountId})`;
+        const {sessionId,nodeId}=await this.createFamilySessionInTransaction(tx,{actor:input.actor,workflowId:command.workflowId,agentBindingId:command.agentBindingId,familyRef:scope.family_ref,personRef:scope.family_person_ref,agentRef:scope.external_agent_ref,title:command.title});
+        await tx`UPDATE sessions SET fork_anchor_id=${anchorId} WHERE id=${sessionId}`;
+        await tx`UPDATE session_nodes SET node_kind='branch' WHERE id=${nodeId}`;
+        await tx`INSERT INTO session_edges(id,workflow_id,source_session_node_id,target_session_node_id,kind,anchor_id,metadata) VALUES(${randomUUID()},${command.workflowId},NULL,${nodeId},'derives',${anchorId},${tx.json({semantics:'independent-family-content-session'})})`;
+        const result:PreparedAnchoredSession={commandReceiptId:receipt.id,phase:receipt.orchestration_phase,sessionId,nodeId,anchorId,status:'active',config:await this.loadConfig(tx,sessionId)};
+        await tx`UPDATE command_receipts SET result_type='session',result_id=${sessionId},result_payload=${tx.json(result as unknown as postgres.JSONValue)},completed_at=now() WHERE id=${receipt.id}`;
+        return result;
       }
 
       const model = await this.loadDefaultModel(tx, authorization);
@@ -2531,12 +4105,15 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     }
 
     return this.sql.begin(async (tx) => {
+      await this.lifecycleWorkflowLock(tx,input.command.workflowId);await this.lifecycleMutationGuard(tx,input.command.workflowId);
+
       const parentAuthorization = await this.authorizeSession(
         tx,
         input.actor,
         command.parentSessionId,
         { lock: true, write: true },
       );
+      if(parentAuthorization.runtime_kind==='family-federation')throw new Error('runtime_capability_unsupported');
       if (parentAuthorization.workflow_id !== command.workflowId) {
         throw new Error('Fork parent lineage crosses Workflow');
       }
@@ -2554,6 +4131,19 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
         FOR SHARE
       `;
       if (!sourceRevision) throw new Error('Fork context lineage crosses Workflow');
+      const [existingReceipt] = await tx<CommandReceiptRow[]>`
+        SELECT id,payload_hash,payload_canonical,orchestration_phase,result_type,result_id,result_payload
+        FROM command_receipts WHERE workflow_id=${command.workflowId} AND command_key=${command.commandId} FOR UPDATE
+      `;
+      if (existingReceipt?.result_payload) {
+        const frozen = await this.replayPreparedSession(tx, existingReceipt, command.workflowId, 'fork');
+        const savedPayload = toCanonicalPayload({command, transcriptPrefix:frozen.transcriptPrefix});
+        if (!exactCommandPayloadMatches(existingReceipt,savedPayload)) throw new CommandPayloadConflictError(command.commandId);
+        await this.authorizeSession(tx,input.actor,frozen.sessionId,{write:true});
+        return frozen;
+      }
+      const [parentVersion] = await tx<{transcript_version:number}[]>`SELECT transcript_version FROM sessions WHERE id=${command.parentSessionId}`;
+      if(command.expectedTranscriptVersion!==undefined && parentVersion?.transcript_version!==command.expectedTranscriptVersion) throw new CommandPayloadConflictError(command.commandId);
       const [boundary] = await tx<{
         ordinal: number;
         status: string;
@@ -2566,6 +4156,8 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
         FOR SHARE
       `;
       if (!boundary) throw new Error('Fork message lineage crosses Session or Workflow');
+      if(command.expectedSourceHash!==undefined && command.expectedSourceHash!==`sha256:${createHash('sha256').update(sourceMessageCanonical(boundary.content)).digest('hex')}`) throw new CommandPayloadConflictError(command.commandId);
+      if(!matchesSourceSelection(boundary.content,command.anchor.selector)) throw new CommandPayloadConflictError(command.commandId,'Message selector exact text does not match the boundary message');
       const projectedTranscript = await this.loadTranscriptProjection(
         tx,
         command.parentSessionId,
@@ -2630,7 +4222,7 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
       if (receipt.result_payload) {
         return this.replayPreparedSession(tx, receipt, command.workflowId, 'fork');
       }
-      if (!containsExactStructuredText(boundary.content, command.anchor.selector.exact)) {
+      if (!matchesSourceSelection(boundary.content, command.anchor.selector)) {
         throw new Error('Message anchor selector exact text does not match the boundary message');
       }
 
@@ -2762,6 +4354,8 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     input: UpdateSessionConfigInput,
   ): Promise<StoredSessionConfig> {
     return this.sql.begin(async (tx) => {
+      const [lifecycleScope]=await tx`SELECT workflow_id FROM sessions WHERE id=${input.sessionId}`;if(!lifecycleScope)throw new AuthorizationError();await this.lifecycleWorkflowLock(tx,lifecycleScope.workflow_id as string);await this.lifecycleMutationGuard(tx,lifecycleScope.workflow_id as string,input.sessionId);
+
       const authorization = await this.authorizeSession(tx, input.actor, input.sessionId, {
         lock: true,
         write: true,
@@ -3009,6 +4603,11 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
       if (!stored) throw new Error('Runtime event was not stored');
 
       if (event.message) {
+        if(event.message.canvasMessageId!==undefined && (typeof event.message.canvasMessageId!=='string' || !uuidPattern.test(event.message.canvasMessageId))) throw new RuntimeEventConflictError(event.runtimeEventKey);
+        if(event.message.canvasMessageId!==undefined){
+          const [collision]=await tx`SELECT id FROM messages WHERE id=${event.message.canvasMessageId}`;
+          if(collision)throw new RuntimeEventConflictError(event.runtimeEventKey);
+        }
         const [lockedSession] = await tx<{ id: string }[]>`
           SELECT id FROM sessions WHERE id = ${run.session_id} FOR UPDATE
         `;
@@ -3020,13 +4619,13 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
           RETURNING (transcript_version - 1)::integer AS ordinal
         `;
         if (!nextMessage) throw new Error('Next Session Message ordinal is unavailable');
-        await tx`
+        const insertedMessages=await tx`
           INSERT INTO messages (
             id, workflow_id, session_id, run_id, ordinal, role,
             actor_account_id, actor_agent_id, content, status,
             external_message_ref, source_runtime_event_key
           ) VALUES (
-            ${randomUUID()}, ${run.workflow_id}, ${run.session_id}, ${input.runId},
+            ${event.message.canvasMessageId ?? randomUUID()}, ${run.workflow_id}, ${run.session_id}, ${input.runId},
             ${nextMessage.ordinal}, ${event.message.role}, NULL,
             ${run.agent_id},
             ${tx.json(event.message.content as postgres.JSONValue)}, 'completed',
@@ -3035,8 +4634,9 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
           )
           ON CONFLICT (run_id, source_runtime_event_key)
             WHERE source_runtime_event_key IS NOT NULL
-          DO NOTHING
+          DO NOTHING RETURNING id
         `;
+        if(insertedMessages.length!==1)throw new RuntimeEventConflictError(event.runtimeEventKey);
       }
 
       if (event.terminal) {
@@ -3105,9 +4705,10 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
   async getRunRuntimeContext(input: {
     actor: ActorContext;
     runId: string;
+    write?: boolean;
   }): Promise<RunRuntimeContext> {
     return this.sql.begin(async (tx) => {
-      const run = await this.authorizeRun(tx, input.actor, input.runId);
+      const run = await this.authorizeRun(tx, input.actor, input.runId, {write:input.write===true});
       return {
         actor: input.actor,
         workflowId: run.workflow_id,
@@ -3207,6 +4808,43 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
       `;
       if (!session) throw new AuthorizationError();
       const messages = await this.loadTranscriptProjection(tx, input.sessionId);
+      const gaps = await tx<{
+        kind: 'family_result_unavailable';
+        run_id: string;
+        created_at: Date;
+      }[]>`
+        SELECT gap.kind::text AS kind, gap.run_id, gap.created_at
+        FROM session_transcript_gaps gap
+        JOIN runs run
+          ON run.id = gap.run_id
+         AND run.session_id = gap.session_id
+        WHERE gap.session_id = ${input.sessionId}
+          AND gap.kind = 'family_result_unavailable'
+        ORDER BY gap.created_at, gap.run_id
+      `;
+      const [familySession] = await tx<{ present: boolean }[]>`
+        SELECT true AS present
+        FROM family_runtime_sessions
+        WHERE session_id = ${input.sessionId}
+        LIMIT 1
+      `;
+      const [familyRunState] = await tx<{
+        run_id: string;
+        error_message: string | null;
+        uncertain_until: Date;
+        result_protocol_version: number;
+      }[]>`
+        SELECT invocation.run_id, run.error_message, invocation.uncertain_until, invocation.result_protocol_version
+        FROM family_runtime_invocations invocation
+        JOIN runs run
+          ON run.id = invocation.run_id
+         AND run.session_id = invocation.session_id
+        WHERE invocation.session_id = ${input.sessionId}
+          AND invocation.state = 'dispatching'
+          AND run.status IN ('queued', 'running', 'reconciling')
+        ORDER BY invocation.requested_at DESC, invocation.run_id DESC
+        LIMIT 1
+      `;
       const [activeRun] = await tx<{
         run_id: string;
         status: StoredRunStatus;
@@ -3233,6 +4871,22 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
         sessionId: input.sessionId,
         status: session.status,
         messages,
+        gaps: gaps.map((gap) => ({
+          kind: gap.kind,
+          runId: gap.run_id,
+          createdAt: gap.created_at.toISOString(),
+        })),
+        familySession: Boolean(familySession?.present),
+        familyRunState: familyRunState
+          ? {
+              kind: familyRunState.result_protocol_version === 1 ? 'recovery_available'
+                : familyRunState.error_message === 'family_recovery_not_found'
+                && Date.now() > familyRunState.uncertain_until.getTime()
+                ? 'retry_available'
+                : 'result_uncertain',
+              runId: familyRunState.run_id,
+            }
+          : null,
         activeRun: activeRun
           ? { runId: activeRun.run_id, status: activeRun.status }
           : null,
@@ -3248,12 +4902,15 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
 
   async reconcileOrphanedRuns(): Promise<number> {
     const updated = await this.sql<{ id: string }[]>`
-      UPDATE runs
+      UPDATE runs run
       SET status = 'reconciling',
         error_message = 'event_pump_missing_after_restart',
         completed_at = NULL
-      WHERE status IN ('queued', 'running', 'waiting_approval')
-      RETURNING id
+      FROM agent_bindings binding
+      WHERE binding.id = run.agent_binding_id
+        AND binding.runtime_kind <> 'family-federation'
+        AND run.status IN ('queued', 'running', 'waiting_approval')
+      RETURNING run.id
     `;
     return updated.length;
   }
@@ -3579,9 +5236,10 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
   async getSessionRuntimeContext(input: {
     actor: ActorContext;
     sessionId: string;
+    write?: boolean;
   }): Promise<SessionRuntimeContext> {
     return this.sql.begin(async (tx) => {
-      await this.authorizeSession(tx, input.actor, input.sessionId);
+      await this.authorizeSession(tx, input.actor, input.sessionId, {write:input.write===true});
       const [row] = await tx<{
         workflow_id: string;
         status: string;
@@ -3648,7 +5306,7 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     actor: ActorContext;
     workflowId: string;
   }): Promise<HydratedWorkflow> {
-    return this.sql.begin(async (tx) => {
+    const snapshot: HydratedWorkflow = await this.sql.begin(async (tx) => {
       await tx`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`;
       await this.authorizeWorkflowMembership(tx, input.actor, input.workflowId);
       await this.hooks.afterHydrateSnapshotEstablished?.();
@@ -3722,12 +5380,14 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
           node.id AS node_id, node.title AS node_title, node.node_kind,
           node.growth_state::text AS growth_state
         FROM sessions session
+        LEFT JOIN process_source_permissions permission ON permission.session_id=session.id AND permission.workflow_id=session.workflow_id
         JOIN session_nodes node ON node.session_id = session.id
         JOIN agent_bindings binding
           ON binding.id = session.agent_binding_id
          AND binding.status IN ('ready', 'degraded')
         JOIN agents agent ON agent.id = binding.agent_id AND agent.status = 'active'
         WHERE session.workflow_id = ${input.workflowId}
+          AND coalesce(permission.read_allowed,true)
           AND (
             agent.owner_account_id = ${input.actor.accountId}
             OR EXISTS (
@@ -3799,6 +5459,11 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
           ...visibleEdges.map((edge) => edge.anchor_id),
         ].filter((id): id is string => id !== null),
       );
+      const visibleSessions=new Set(sessionRows.map(session=>session.session_id));
+      const messageAnchorIds=anchors.flatMap(anchor=>anchor.source_message_id?[anchor.source_message_id]:[]);
+      const anchorSources=messageAnchorIds.length?await tx<{id:string;session_id:string}[]>`SELECT id,session_id FROM messages WHERE workflow_id=${input.workflowId} AND id=ANY(${messageAnchorIds}::uuid[])`:[];
+      const readableAnchorIds=new Set(anchors.filter(anchor=>visibleAnchorIds.has(anchor.id)&&(!anchor.source_message_id||anchorSources.some(source=>source.id===anchor.source_message_id&&visibleSessions.has(source.session_id)))).map(anchor=>anchor.id));
+      for(const block of blocks){if(block.session.parentSessionId&&!visibleSessions.has(block.session.parentSessionId))block.session.parentSessionId=null;if(block.session.forkAnchorId&&!readableAnchorIds.has(block.session.forkAnchorId))block.session.forkAnchorId=null;}
       return {
         workflow: {
           id: workflow.id,
@@ -3815,7 +5480,7 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
               contentHash: trunk.content_hash,
             }
           : null,
-        anchors: anchors.filter((anchor) => visibleAnchorIds.has(anchor.id)).map((anchor) => ({
+        anchors: anchors.filter((anchor) => readableAnchorIds.has(anchor.id)).map((anchor) => ({
           id: anchor.id,
           sourceKind: anchor.source_kind,
           contextTrunkRevisionId: anchor.context_trunk_revision_id,
@@ -3835,6 +5500,59 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
         blocks,
       };
     });
+    // Keep the graph's repeatable data snapshot, but authorize its disclosure
+    // against committed policy after that snapshot has finished.
+    return this.sql.begin(async (tx) => {
+      await this.authorizeWorkflowMembership(tx, input.actor, input.workflowId);
+      const messageSources = await tx<{id:string;session_id:string}[]>`
+        SELECT id,session_id FROM messages WHERE workflow_id=${input.workflowId}
+      `;
+      await this.hooks.beforeFinalHydratePolicyQuery?.();
+      const current = await tx<{session_id:string|null;authority_allowed:boolean}[]>`
+        WITH authority AS (
+          SELECT EXISTS(SELECT 1 FROM accounts account
+            JOIN workspace_members member ON member.account_id=account.id
+            JOIN workflows workflow ON workflow.workspace_id=member.workspace_id
+            WHERE workflow.id=${input.workflowId} AND account.id=${input.actor.accountId}
+              AND account.auth_subject=${input.actor.authSubject}
+              AND member.role IN ('owner','editor','runner','viewer')) AS allowed
+        )
+        SELECT authority.allowed AS authority_allowed, visible_sessions.session_id
+        FROM authority LEFT JOIN LATERAL (
+        SELECT session.id AS session_id FROM sessions session
+        JOIN agent_bindings binding ON binding.id=session.agent_binding_id AND binding.status IN ('ready','degraded')
+        JOIN agents agent ON agent.id=binding.agent_id AND agent.status='active'
+        LEFT JOIN process_source_permissions permission ON permission.session_id=session.id AND permission.workflow_id=session.workflow_id
+        WHERE session.workflow_id=${input.workflowId} AND coalesce(permission.read_allowed,true)
+          AND (agent.owner_account_id=${input.actor.accountId} OR EXISTS(
+            SELECT 1 FROM agent_access_grants access_grant WHERE access_grant.agent_id=agent.id
+              AND access_grant.account_id=${input.actor.accountId} AND access_grant.revoked_at IS NULL))
+        ) visible_sessions ON authority.allowed
+      `;
+      if(!current[0]?.authority_allowed)throw new AuthorizationError();
+      const visible = new Set(current.flatMap(row=>row.session_id?[row.session_id]:[]));
+      const readableMessages = new Set(messageSources.filter(row=>visible.has(row.session_id)).map(row=>row.id));
+      const blocks=snapshot.blocks.filter(block=>visible.has(block.session.id));
+      const nodes=new Set(blocks.map(block=>block.node.id));
+      const anchors=snapshot.anchors.filter(anchor=>!anchor.sourceMessageId||readableMessages.has(anchor.sourceMessageId));
+      // Rich trunk anchors carry captured source content: repeat the native proof check
+      // against committed policy, under the same Workflow epoch lock used by revocation.
+      if(anchors.some(anchor=>['table-cell','image-region'].includes((anchor.selector as {kind?:string})?.kind??''))){
+        await tx`SELECT id FROM workflows WHERE id=${input.workflowId} FOR SHARE`;
+        for(const anchor of anchors){const kind=(anchor.selector as {kind?:string})?.kind;
+          if(kind==='table-cell'||kind==='image-region')await this.richAnchorSnapshot(tx,input.actor,input.workflowId,RichDocumentSelectorSchema.parse(anchor.selector),anchor.contextTrunkRevisionId);
+        }
+      }
+      const anchorIds=new Set(anchors.map(anchor=>anchor.id));
+      for(const block of blocks){
+        block.messages=block.messages.filter(message=>readableMessages.has(message.id));
+        if(block.session.parentSessionId&&!visible.has(block.session.parentSessionId))block.session.parentSessionId=null;
+        if(block.session.forkAnchorId&&!anchorIds.has(block.session.forkAnchorId))block.session.forkAnchorId=null;
+      }
+      const edges=snapshot.edges.filter(edge=>nodes.has(edge.targetSessionNodeId)&&(!edge.sourceSessionNodeId||nodes.has(edge.sourceSessionNodeId))&&(!edge.anchorId||anchorIds.has(edge.anchorId)));
+      const referenced=new Set([...blocks.map(block=>block.session.forkAnchorId),...edges.map(edge=>edge.anchorId)]);
+      return {...snapshot,blocks,edges,anchors:anchors.filter(anchor=>referenced.has(anchor.id))};
+    });
   }
 
   async resolveActorContext(input: { authSubject: string }): Promise<ActorContext | null> {
@@ -3844,11 +5562,744 @@ export class PostgresControlPlaneRepository implements ControlPlaneRepository {
     return account ? { accountId: account.id, authSubject: account.auth_subject } : null;
   }
 
+  async resolveFamilyAccount(
+    input: FamilyAccountProjectionInput,
+  ): Promise<ActorContext> {
+    if (
+      !/^person:[a-z0-9][a-z0-9._:-]{1,126}$/.test(input.familyPersonRef)
+      || !/^family:[a-z0-9][a-z0-9._:-]{1,126}$/.test(input.familyRef)
+      || !validFamilyDisplayName(input.personDisplayName)
+      || !validFamilyDisplayName(input.familyDisplayName)
+      || !['owner', 'adult', 'child', 'elder'].includes(input.familyRole)
+      || !Number.isSafeInteger(input.contextVersion)
+      || input.contextVersion < 1
+      || input.familyStatus !== 'active'
+    ) {
+      throw new AuthorizationError();
+    }
+    const authSubject = `family-person:${input.familyPersonRef}`;
+    return this.sql.begin(async (tx) => {
+      await tx`
+        SELECT pg_catalog.pg_advisory_xact_lock(
+          pg_catalog.hashtextextended(${input.familyPersonRef}, 0)
+        )
+      `;
+      const [existing] = await tx<{
+        id: string;
+        auth_subject: string;
+        display_name: string;
+        family_person_ref: string | null;
+        family_ref: string | null;
+        family_display_name: string | null;
+        family_role: string | null;
+        family_context_version: string | null;
+        family_status: string | null;
+      }[]>`
+        SELECT id, auth_subject, display_name, family_person_ref, family_ref,
+          family_display_name, family_role, family_context_version::text,
+          family_status
+        FROM accounts
+        WHERE family_person_ref = ${input.familyPersonRef}
+           OR auth_subject = ${authSubject}
+        ORDER BY CASE WHEN family_person_ref = ${input.familyPersonRef} THEN 0 ELSE 1 END
+        LIMIT 1
+        FOR UPDATE
+      `;
+      if (!existing) {
+        const accountId = randomUUID();
+        await tx`
+          INSERT INTO accounts (
+            id, auth_subject, display_name, family_person_ref, family_ref,
+            family_display_name, family_role, family_context_version, family_status
+          ) VALUES (
+            ${accountId}, ${authSubject}, ${input.personDisplayName},
+            ${input.familyPersonRef}, ${input.familyRef}, ${input.familyDisplayName},
+            ${input.familyRole}, ${input.contextVersion}, 'active'
+          )
+        `;
+        return { accountId, authSubject };
+      }
+      const existingVersion = Number(existing.family_context_version);
+      if (
+        existing.family_person_ref !== input.familyPersonRef
+        || existing.auth_subject !== authSubject
+        || existing.family_ref !== input.familyRef
+        || existing.family_context_version === null
+        || !Number.isSafeInteger(existingVersion)
+        || existingVersion < 1
+        || existing.family_status !== 'active'
+      ) {
+        throw new AuthorizationError();
+      }
+      if (input.contextVersion < existingVersion) {
+        throw new AuthorizationError();
+      }
+      const exact =
+        existing.display_name === input.personDisplayName
+        && existing.family_display_name === input.familyDisplayName
+        && existing.family_role === input.familyRole;
+      if (input.contextVersion === existingVersion) {
+        if (!exact) throw new AuthorizationError();
+        return { accountId: existing.id, authSubject: existing.auth_subject };
+      }
+      await tx`
+        UPDATE accounts
+        SET display_name = ${input.personDisplayName},
+          family_display_name = ${input.familyDisplayName},
+          family_role = ${input.familyRole},
+          family_context_version = ${input.contextVersion},
+          family_status = 'active', updated_at = now()
+        WHERE id = ${existing.id}
+      `;
+      return { accountId: existing.id, authSubject: existing.auth_subject };
+    });
+  }
+
+  private validateFamilyAgentProjection(
+    input: FamilyAgentProjectionInput,
+  ): string[] {
+    const selected = input.agents.find(
+      (agent) => agent.agentRef === input.selectedAgentRef,
+    );
+    const refs = input.agents.map((agent) => agent.agentRef);
+    if (
+      !selected
+      || selected.status !== 'available'
+      || !agentRefPattern.test(input.selectedAgentRef)
+      || !serviceRefPattern.test(input.scope.serviceRef)
+      || !familyRefPattern.test(input.scope.familyRef)
+      || !personRefPattern.test(input.scope.personRef)
+      || !Number.isSafeInteger(input.scope.assignmentVersion)
+      || input.scope.assignmentVersion < 1
+      || !Number.isSafeInteger(input.scope.contextVersion)
+      || input.scope.contextVersion < 1
+      || refs.length === 0
+      || new Set(refs).size !== refs.length
+      || input.agents.some((agent) =>
+        !agentRefPattern.test(agent.agentRef)
+        || !validFamilyDisplayName(agent.displayName)
+        || !exactIsoTimestamp(agent.observedAt)
+        || !Array.isArray(agent.capabilities)
+        || agent.capabilities.some((capability) =>
+          typeof capability !== 'string' || capability.length < 1 || capability.length > 128))
+    ) {
+      throw new AuthorizationError();
+    }
+
+    return refs;
+  }
+
+  private async projectFamilyAgentSelectionInTransaction(
+    tx: postgres.TransactionSql,
+    input: FamilyAgentProjectionInput,
+  ): Promise<ProjectedFamilyAgentSelection & {
+    selectedProjection: { agentId: string; bindingId: string };
+  }> {
+    const refs = this.validateFamilyAgentProjection(input);
+    await tx`
+        SELECT pg_catalog.pg_advisory_xact_lock(
+          pg_catalog.hashtextextended(${`family-space:${input.actor.accountId}`}, 0)
+        )
+      `;
+      for (const agentRef of [...refs].sort()) {
+        await tx`
+          SELECT pg_catalog.pg_advisory_xact_lock(
+            pg_catalog.hashtextextended(${`family-agent:${agentRef}`}, 0)
+          )
+        `;
+      }
+      const [account] = await tx<{
+        family_person_ref: string | null;
+        family_ref: string | null;
+        family_context_version: string | null;
+        family_status: string | null;
+      }[]>`
+        SELECT family_person_ref, family_ref, family_context_version::text,
+          family_status
+        FROM accounts
+        WHERE id = ${input.actor.accountId}
+          AND auth_subject = ${input.actor.authSubject}
+        FOR UPDATE
+      `;
+      if (
+        !account
+        || account.family_person_ref !== input.scope.personRef
+        || account.family_ref !== input.scope.familyRef
+        || account.family_status !== 'active'
+        || account.family_context_version === null
+        || input.scope.contextVersion < Number(account.family_context_version)
+      ) {
+        throw new AuthorizationError();
+      }
+      const serviceScopes = await tx<{ family_service_ref: string }[]>`
+        SELECT DISTINCT family_service_ref
+        FROM agent_access_grants
+        WHERE account_id = ${input.actor.accountId}
+          AND source = 'family'
+          AND revoked_at IS NULL
+      `;
+      if (serviceScopes.some(
+        (scope) => scope.family_service_ref !== input.scope.serviceRef,
+      )) {
+        throw new AuthorizationError();
+      }
+      const [versions] = await tx<{
+        assignment_version: string | null;
+        context_version: string | null;
+      }[]>`
+        SELECT max(family_assignment_version)::text AS assignment_version,
+          max(family_context_version)::text AS context_version
+        FROM agent_access_grants
+        WHERE account_id = ${input.actor.accountId}
+          AND source = 'family'
+          AND family_service_ref = ${input.scope.serviceRef}
+      `;
+      if (
+        (versions?.assignment_version !== null
+          && input.scope.assignmentVersion < Number(versions?.assignment_version))
+        || (versions?.context_version !== null
+          && input.scope.contextVersion < Number(versions?.context_version))
+      ) {
+        throw new AuthorizationError();
+      }
+
+      const projected = new Map<string, { agentId: string; bindingId: string }>();
+      for (const descriptor of input.agents) {
+        let [binding] = await tx<{
+          id: string;
+          agent_id: string;
+        }[]>`
+          SELECT id, agent_id FROM agent_bindings
+          WHERE runtime_kind = 'family-federation'
+            AND external_agent_ref = ${descriptor.agentRef}
+          ORDER BY CASE WHEN status <> 'disabled' THEN 0 ELSE 1 END, created_at, id
+          LIMIT 1
+          FOR UPDATE
+        `;
+        let agentId: string;
+        if (!binding) {
+          agentId = randomUUID();
+          binding = { id: randomUUID(), agent_id: agentId };
+          await tx`
+            INSERT INTO agents(id, owner_account_id, authority, name, status)
+            VALUES(
+              ${agentId}, NULL, 'family', ${descriptor.displayName},
+              ${descriptor.status === 'disabled' ? 'disabled' : 'active'}
+            )
+          `;
+          await tx`
+            INSERT INTO agent_bindings(
+              id, agent_id, runtime_kind, external_agent_ref, isolation_key,
+              runtime_version, capabilities, status, is_primary
+            ) VALUES(
+              ${binding.id}, ${agentId}, 'family-federation', ${descriptor.agentRef},
+              ${`family-agent:${descriptor.agentRef}`}, 'family-federation-v1',
+              ${tx.json(descriptor.capabilities as unknown as postgres.JSONValue)},
+              ${descriptor.status === 'available'
+                ? 'ready'
+                : descriptor.status === 'unavailable' ? 'degraded' : 'disabled'},
+              true
+            )
+          `;
+        } else {
+          agentId = binding.agent_id;
+          await tx`
+            UPDATE agents SET name = ${descriptor.displayName},
+              status = ${descriptor.status === 'disabled' ? 'disabled' : 'active'},
+              updated_at = now()
+            WHERE id = ${agentId} AND authority = 'family'
+          `;
+          await tx`
+            UPDATE agent_bindings SET
+              capabilities = ${tx.json(
+                descriptor.capabilities as unknown as postgres.JSONValue,
+              )},
+              runtime_version = 'family-federation-v1',
+              status = ${descriptor.status === 'available'
+                ? 'ready'
+                : descriptor.status === 'unavailable' ? 'degraded' : 'disabled'},
+              is_primary = true, updated_at = now()
+            WHERE id = ${binding.id}
+          `;
+        }
+        projected.set(descriptor.agentRef, { agentId, bindingId: binding.id });
+        const [activeGrant] = await tx<{ id: string }[]>`
+          SELECT id FROM agent_access_grants
+          WHERE agent_id = ${agentId} AND account_id = ${input.actor.accountId}
+            AND revoked_at IS NULL
+          FOR UPDATE
+        `;
+        if (activeGrant) {
+          await tx`
+            UPDATE agent_access_grants SET role = 'use', source = 'family',
+              granted_by_account_id = NULL,
+              family_service_ref = ${input.scope.serviceRef},
+              family_assignment_version = ${input.scope.assignmentVersion},
+              family_context_version = ${input.scope.contextVersion},
+              validated_at = now()
+            WHERE id = ${activeGrant.id}
+          `;
+        } else {
+          await tx`
+            INSERT INTO agent_access_grants(
+              id, agent_id, account_id, role, granted_by_account_id, source,
+              family_service_ref, family_assignment_version,
+              family_context_version, validated_at
+            ) VALUES(
+              ${randomUUID()}, ${agentId}, ${input.actor.accountId}, 'use', NULL,
+              'family', ${input.scope.serviceRef}, ${input.scope.assignmentVersion},
+              ${input.scope.contextVersion}, now()
+            )
+          `;
+        }
+      }
+      const existingGrants = await tx<{ id: string; external_agent_ref: string }[]>`
+        SELECT access_grant.id, binding.external_agent_ref
+        FROM agent_access_grants access_grant
+        JOIN agent_bindings binding ON binding.agent_id = access_grant.agent_id
+        WHERE access_grant.account_id = ${input.actor.accountId}
+          AND access_grant.source = 'family'
+          AND access_grant.family_service_ref = ${input.scope.serviceRef}
+          AND access_grant.revoked_at IS NULL
+      `;
+      for (const grant of existingGrants) {
+        if (!projected.has(grant.external_agent_ref)) {
+          await tx`
+            UPDATE agent_access_grants SET revoked_at = now()
+            WHERE id = ${grant.id} AND revoked_at IS NULL
+          `;
+        }
+      }
+      const selectedProjection = projected.get(input.selectedAgentRef);
+      if (!selectedProjection) throw new AuthorizationError();
+
+      let [space] = await tx<{
+        workspace_id: string;
+        workflow_id: string;
+      }[]>`
+        SELECT workspace_id, workflow_id FROM family_canvas_spaces
+        WHERE account_id = ${input.actor.accountId}
+        FOR UPDATE
+      `;
+      if (!space) {
+        const workspaceId = randomUUID();
+        const workflowId = randomUUID();
+        const revisionId = randomUUID();
+        await tx`
+          INSERT INTO workspaces(id, owner_account_id, name)
+          VALUES(${workspaceId}, ${input.actor.accountId}, 'Family Canvas')
+        `;
+        await tx`
+          INSERT INTO workspace_members(workspace_id, account_id, role)
+          VALUES(${workspaceId}, ${input.actor.accountId}, 'owner')
+        `;
+        await tx`
+          INSERT INTO workflows(id, workspace_id, title, status, created_by_account_id)
+          VALUES(
+            ${workflowId}, ${workspaceId}, 'Family Canvas', 'active',
+            ${input.actor.accountId}
+          )
+        `;
+        const trunk = { type: 'document', blocks: [] };
+        await tx`
+          INSERT INTO trunk_revisions(
+            id, workflow_id, revision_number, content, content_hash,
+            created_by_account_id
+          ) VALUES(
+            ${revisionId}, ${workflowId}, 1, ${tx.json(trunk)},
+            ${toCanonicalPayload(trunk).hash}, ${input.actor.accountId}
+          )
+        `;
+        await tx`
+          UPDATE workflows SET current_trunk_revision_id = ${revisionId}
+          WHERE id = ${workflowId}
+        `;
+        await tx`
+          INSERT INTO family_canvas_spaces(account_id, workspace_id, workflow_id)
+          VALUES(${input.actor.accountId}, ${workspaceId}, ${workflowId})
+        `;
+        space = { workspace_id: workspaceId, workflow_id: workflowId };
+      }
+
+    return {
+      workspaceId: space.workspace_id,
+      workflowId: space.workflow_id,
+      agentBindingId: selectedProjection.bindingId,
+      selectedProjection,
+    };
+  }
+
+  private async createFamilySessionInTransaction(
+    tx: postgres.TransactionSql,
+    input: {
+      actor: ActorContext;
+      workflowId: string;
+      agentBindingId: string;
+      familyRef: string;
+      personRef: string;
+      agentRef: string;
+      title: string;
+    },
+  ): Promise<{ sessionId: string; nodeId: string }> {
+    const [model] = await tx<{ id: string }[]>`
+      INSERT INTO model_catalog_entries(
+        id, runtime_kind, provider_key, model_key, display_name,
+        capabilities, availability, discovery_source, observed_at
+      ) VALUES(
+        ${randomUUID()}, 'family-federation', 'family', 'family-managed',
+        'Family managed', '{}'::jsonb, 'available', 'family-projection', now()
+      ) ON CONFLICT(runtime_kind, provider_key, model_key) DO UPDATE SET
+        availability = 'available', observed_at = EXCLUDED.observed_at
+      RETURNING id
+    `;
+    if (!model) throw new Error('Family model projection failed');
+    const sessionId = randomUUID();
+    const nodeId = randomUUID();
+    const configId = randomUUID();
+    await tx`
+      INSERT INTO sessions(
+        id, workflow_id, agent_binding_id, status, created_by_account_id
+      ) VALUES(
+        ${sessionId}, ${input.workflowId}, ${input.agentBindingId},
+        'active', ${input.actor.accountId}
+      )
+    `;
+    await this.hooks.afterFamilyWorkflowRootWrite?.('session');
+    await tx`
+      INSERT INTO session_nodes(
+        id, workflow_id, session_id, title, node_kind, growth_state
+      ) VALUES(
+        ${nodeId}, ${input.workflowId}, ${sessionId}, ${input.title},
+        'mainline', 'active'
+      )
+    `;
+    await this.hooks.afterFamilyWorkflowRootWrite?.('node');
+    await tx`
+      INSERT INTO session_config_revisions(
+        id, session_id, version, model_entry_id, tool_policy, context_policy,
+        created_by_account_id
+      ) VALUES(
+        ${configId}, ${sessionId}, 1, ${model.id},
+        '{"allowedToolKeys":[],"deniedToolKeys":[],"approvalRequiredToolKeys":[]}'::jsonb,
+        '{}'::jsonb, ${input.actor.accountId}
+      )
+    `;
+    await tx`
+      INSERT INTO family_runtime_sessions(
+        session_id, account_id, agent_binding_id, family_ref,
+        family_person_ref, family_agent_ref, local_session_ref, state
+      ) VALUES(
+        ${sessionId}, ${input.actor.accountId}, ${input.agentBindingId},
+        ${input.familyRef}, ${input.personRef}, ${input.agentRef},
+        ${`local-session:${sessionId}`}, 'unbound'
+      )
+    `;
+    await this.hooks.afterFamilyWorkflowRootWrite?.('family-session');
+    return { sessionId, nodeId };
+  }
+
+  async projectFamilyAgentSelection(
+    input: FamilyAgentProjectionInput,
+  ): Promise<ProjectedFamilyAgentSelection> {
+    return this.sql.begin(async (tx) => {
+      const projected = await this.projectFamilyAgentSelectionInTransaction(tx, input);
+      return {
+        workspaceId: projected.workspaceId,
+        workflowId: projected.workflowId,
+        agentBindingId: projected.agentBindingId,
+      };
+    });
+  }
+
+  async prepareFamilyRootSession(
+    input: FamilyAgentSelectionProjectionInput,
+  ): Promise<PreparedFamilyRootSession> {
+    const payload = toCanonicalPayload({
+      commandId: input.commandId,
+      selectedAgentRef: input.selectedAgentRef,
+      title: input.title,
+      scope: input.scope,
+    });
+
+    return this.sql.begin(async (tx) => {
+      const [existingSpace] = await tx<{ workflow_id: string }[]>`
+        SELECT space.workflow_id
+        FROM family_canvas_spaces space
+        JOIN accounts account ON account.id = space.account_id
+        WHERE space.account_id = ${input.actor.accountId}
+          AND account.auth_subject = ${input.actor.authSubject}
+        FOR UPDATE OF space
+      `;
+      if (existingSpace) {
+        const [existingReceipt] = await tx<CommandReceiptRow[]>`
+          SELECT id, payload_hash, payload_canonical, orchestration_phase,
+            result_type, result_id, result_payload
+          FROM command_receipts
+          WHERE workflow_id = ${existingSpace.workflow_id}
+            AND command_key = ${input.commandId}
+          FOR UPDATE
+        `;
+        if (existingReceipt) {
+          if (!exactCommandPayloadMatches(existingReceipt, payload)) {
+            throw new CommandPayloadConflictError(input.commandId);
+          }
+          if (existingReceipt.result_payload) {
+            return existingReceipt.result_payload as unknown as PreparedFamilyRootSession;
+          }
+        }
+      }
+      const projected = await this.projectFamilyAgentSelectionInTransaction(tx, input);
+      const space = {
+        workspace_id: projected.workspaceId,
+        workflow_id: projected.workflowId,
+      };
+      const selectedProjection = projected.selectedProjection;
+      const proposedReceiptId = randomUUID();
+      await tx`
+        INSERT INTO command_receipts(
+          id, workflow_id, account_id, command_key, command_type,
+          payload_hash, payload_canonical
+        ) VALUES(
+          ${proposedReceiptId}, ${space.workflow_id}, ${input.actor.accountId},
+          ${input.commandId}, 'prepare-family-root-session', ${payload.hash}, ${payload.text}
+        ) ON CONFLICT (workflow_id, command_key) DO NOTHING
+      `;
+      const [receipt] = await tx<CommandReceiptRow[]>`
+        SELECT id, payload_hash, payload_canonical, orchestration_phase,
+          result_type, result_id, result_payload
+        FROM command_receipts
+        WHERE workflow_id = ${space.workflow_id} AND command_key = ${input.commandId}
+        FOR UPDATE
+      `;
+      if (!receipt) throw new Error('Family root Session receipt disappeared');
+      if (!exactCommandPayloadMatches(receipt, payload)) {
+        throw new CommandPayloadConflictError(input.commandId);
+      }
+      if (receipt.result_payload) {
+        return receipt.result_payload as unknown as PreparedFamilyRootSession;
+      }
+      const { sessionId, nodeId } = await this.createFamilySessionInTransaction(
+        tx,
+        {
+          actor: input.actor,
+          workflowId: space.workflow_id,
+          agentBindingId: selectedProjection.bindingId,
+          familyRef: input.scope.familyRef,
+          personRef: input.scope.personRef,
+          agentRef: input.selectedAgentRef,
+          title: input.title,
+        },
+      );
+      const result: PreparedFamilyRootSession = {
+        workspaceId: space.workspace_id,
+        workflowId: space.workflow_id,
+        sessionId,
+        nodeId,
+        agentBindingId: selectedProjection.bindingId,
+        status: 'active',
+      };
+      await tx`
+        UPDATE command_receipts SET result_type = 'session', result_id = ${sessionId},
+          result_payload = ${tx.json(result as unknown as postgres.JSONValue)},
+          completed_at = now()
+        WHERE id = ${receipt.id}
+      `;
+      return result;
+    });
+  }
+
+  async findLifecycleCommand(input:RuntimeLifecycle.LifecycleCommand):Promise<RuntimeLifecycle.PreparedLifecycle|null>{
+    const operationId=await this.sql.begin(async tx=>{
+      await this.lifecycleWorkflowLock(tx,input.workflowId);await this.authorizeWorkflowMembership(tx,input.actor,input.workflowId);
+      const [row]=await tx`SELECT id,payload_hash,payload_canonical FROM runtime_lifecycle_operations WHERE workflow_id=${input.workflowId} AND account_id=${input.actor.accountId} AND command_key=${input.commandId}`;
+      if(!row)return null;const payload=toCanonicalPayload({workflowId:input.workflowId,operation:input.operation,sessionId:input.sessionId??null});
+      if(row.payload_hash!==payload.hash||row.payload_canonical!==payload.text)throw new CommandPayloadConflictError(input.commandId);return row.id as string;
+    });return operationId?this.getLifecycle({actor:input.actor,workflowId:input.workflowId,operationId}):null;
+  }
+  private async familySessionCompletedTurn(tx:postgres.TransactionSql,input:{actor:ActorContext;sessionId:string}):Promise<RuntimeLifecycle.FamilyNativeTurnEvidence>{
+    const [row]=await tx`SELECT invocation.invocation_ref,invocation.prompt_sha256,prompt.content AS prompt,reply.content AS reply FROM family_runtime_invocations invocation JOIN runs run ON run.id=invocation.run_id AND run.status='succeeded' JOIN messages prompt ON prompt.id=invocation.prompt_message_id AND prompt.role='user' AND prompt.status='completed' JOIN messages reply ON reply.run_id=run.id AND reply.role='assistant' AND reply.status='completed' AND reply.source_runtime_event_key='family:'||invocation.invocation_ref||':message' JOIN family_runtime_sessions family_session ON family_session.session_id=invocation.session_id AND family_session.account_id=${input.actor.accountId} AND family_session.agent_binding_id=run.agent_binding_id AND family_session.state='bound' WHERE invocation.session_id=${input.sessionId} AND invocation.state='succeeded' AND (invocation.result_external_session_ref=family_session.external_session_ref OR public.family_runtime_checkpoint_lineage(invocation.session_id,run.agent_binding_id,invocation.result_external_session_ref,family_session.external_session_ref)) ORDER BY invocation.completed_at DESC,run.created_at DESC,run.id DESC LIMIT 1`;
+    if(!row||typeof row.prompt!=='string'||typeof row.reply!=='string'||familyPromptSha256(row.prompt)!==row.prompt_sha256)throw new RunStateConflictError('history_diverged');
+    return {lastInvocationRef:row.invocation_ref as string,lastTurnPromptSha256:createHash('sha256').update(row.prompt,'utf8').digest('hex'),lastTurnResponseSha256:createHash('sha256').update(row.reply,'utf8').digest('hex')};
+  }
+  async getFamilySessionCompletedTurn(input:{actor:ActorContext;sessionId:string}):Promise<RuntimeLifecycle.FamilyNativeTurnEvidence>{
+    return this.sql.begin(async tx=>{const authorization=await this.authorizeSession(tx,input.actor,input.sessionId,{lock:true,write:true});if(authorization.runtime_kind!=='family-federation')throw new AuthorizationError();return this.familySessionCompletedTurn(tx,input);});
+  }
+  async recordFamilyLifecycleEvidence(input:{actor:ActorContext;workflowId:string;operationId:string;sessionId:string;evidence:RuntimeLifecycle.FamilySessionControlEvidence}):Promise<void>{
+    await this.getLifecycle(input);
+    await this.sql.begin(async tx=>{
+      await this.lifecycleWorkflowLock(tx,input.workflowId);const authorization=await this.authorizeSession(tx,input.actor,input.sessionId,{lock:true,write:true});if(authorization.runtime_kind!=='family-federation')throw new AuthorizationError();
+      const [step]=await tx`SELECT step.frozen,step.control_evidence,step.phase FROM runtime_lifecycle_steps step JOIN runtime_lifecycle_operations operation ON operation.id=step.operation_id WHERE step.operation_id=${input.operationId} AND step.session_id=${input.sessionId} AND operation.account_id=${input.actor.accountId} AND operation.phase IN ('pending','reconciling') FOR UPDATE OF step`;
+      if(!step||step.phase!=='exporting')throw new RunStateConflictError('lifecycle_conflict');const current=await this.lifecycleFrontier(tx,input.actor,input.sessionId);const frozen=step.frozen as {externalSessionRef:string;historyDigest:string;configHash:string;transcriptVersion:number;runtimeRefId:string};const evidence=input.evidence;
+      if(current.externalSessionRef!==frozen.externalSessionRef||current.runtimeRefId!==frozen.runtimeRefId||current.historyDigest!==frozen.historyDigest||current.configHash!==frozen.configHash||current.transcriptVersion!==frozen.transcriptVersion||evidence.externalSessionRef!==frozen.externalSessionRef||evidence.protocolVersion!==1||evidence.supported!==true)throw new RunStateConflictError('history_diverged');
+      if(evidence.format==='hermes-state-v1'){
+        const audit=await this.familySessionCompletedTurn(tx,input);if(evidence.lastInvocationRef!==audit.lastInvocationRef||evidence.lastTurnPromptSha256!==audit.lastTurnPromptSha256||evidence.lastTurnResponseSha256!==audit.lastTurnResponseSha256)throw new RunStateConflictError('history_diverged');
+      }else if(evidence.format==='direct-text-v1'){
+        const history=current.transcript.map(row=>({role:row.role,content:row.content}));if(evidence.messageCount!==history.length||evidence.historySha256!==createHash('sha256').update(JSON.stringify(history)).digest('hex'))throw new RunStateConflictError('history_diverged');
+      }else throw new RunStateConflictError('checkpoint_format_unsupported');
+      if(step.control_evidence){if(toCanonicalPayload(step.control_evidence).hash!==toCanonicalPayload(evidence).hash)throw new RunStateConflictError('history_diverged');return;}
+      await tx`UPDATE runtime_lifecycle_steps SET control_evidence=${tx.json(evidence as unknown as postgres.JSONValue)},updated_at=now() WHERE operation_id=${input.operationId} AND session_id=${input.sessionId} AND control_evidence IS NULL`;
+      await this.lifecycleFinalAuthority(tx,input.actor,input.workflowId,[input.sessionId]);
+    });
+  }
+  async getFamilySessionCheckpoint(input:{actor:ActorContext;sessionId:string}):Promise<RuntimeLifecycle.CheckpointEnvelope|null>{
+    return this.sql.begin(async tx=>{
+      const authorization=await this.authorizeSession(tx,input.actor,input.sessionId,{lock:true,write:true});if(authorization.runtime_kind!=='family-federation')throw new AuthorizationError();
+      const current=await this.lifecycleFrontier(tx,input.actor,input.sessionId);
+      const [row]=await tx`SELECT c.envelope,c.envelope_hash,c.source_runtime_ref_id,c.source_external_ref,c.config_revision_id FROM runtime_checkpoints c WHERE c.session_id=${input.sessionId} AND c.source_runtime_ref_id=${current.runtimeRefId} AND c.source_external_ref=${current.externalSessionRef} ORDER BY c.created_at DESC,c.id DESC LIMIT 1`;
+      if(!row)return null;const e=row.envelope as RuntimeLifecycle.CheckpointEnvelope;
+      if(toCanonicalPayload(e).hash!==row.envelope_hash||e.runtimeKind!=='family-federation'||e.historyDigest!==current.historyDigest||e.configHash!==current.configHash||e.transcriptVersion!==current.transcriptVersion||e.sourceRuntimeRefId!==current.runtimeRefId||e.sessionId!==input.sessionId||e.agentBindingId!==current.context.binding.agentBindingId||e.forkReceiptHash!==current.forkReceiptHash)throw new RunStateConflictError('history_diverged');
+      return e;
+    });
+  }
+  async getFamilySessionControlScope(input:{actor:ActorContext;sessionId:string}):Promise<RuntimeLifecycle.FamilySessionControlScope>{
+    return this.sql.begin(async tx=>{
+      const authorization=await this.authorizeSession(tx,input.actor,input.sessionId,{lock:true,write:true});
+      if(authorization.runtime_kind!=='family-federation')throw new RunStateConflictError('runtime_capability_unsupported');
+      const [scope]=await tx<FamilyPrepareScopeRow[]>`SELECT family_session.family_ref,family_session.family_person_ref,family_session.family_agent_ref,family_session.local_session_ref,family_session.external_session_ref,access_grant.family_service_ref FROM family_runtime_sessions family_session JOIN agent_bindings binding ON binding.id=family_session.agent_binding_id AND binding.external_agent_ref=family_session.family_agent_ref JOIN agent_access_grants access_grant ON access_grant.agent_id=binding.agent_id AND access_grant.account_id=family_session.account_id AND access_grant.source='family' AND access_grant.revoked_at IS NULL WHERE family_session.session_id=${input.sessionId} AND family_session.account_id=${input.actor.accountId} AND family_session.agent_binding_id=${authorization.agent_binding_id} AND family_session.state='bound' FOR SHARE OF family_session,access_grant`;
+      if(!scope||!scope.external_session_ref)throw new AuthorizationError();
+      return {serviceRef:scope.family_service_ref,product:'canvas',familyRef:scope.family_ref,personRef:scope.family_person_ref,agentRef:scope.family_agent_ref,localSessionRef:scope.local_session_ref,externalSessionRef:scope.external_session_ref};
+    });
+  }
+  private async lifecycleWorkflowLock(tx:postgres.TransactionSql,workflowId:string):Promise<void>{
+    const [row]=await tx`SELECT id FROM workflows WHERE id=${workflowId} FOR UPDATE`;if(!row)throw new AuthorizationError();
+  }
+  private async lifecycleMutationGuard(tx:postgres.TransactionSql,workflowId:string,sessionId?:string):Promise<void>{
+    const [workflow]=await tx`SELECT status FROM workflows WHERE id=${workflowId}`;
+    const [pending]=await tx`SELECT 1 FROM runtime_lifecycle_operations o WHERE workflow_id=${workflowId} AND phase IN ('pending','restoring','reconciling') AND (scope='project' OR ${sessionId??null}::uuid IS NULL OR target_session_id=${sessionId??null}::uuid) LIMIT 1`;
+    if(!workflow||workflow.status!=='active'||pending)throw new RunStateConflictError('lifecycle_conflict');
+    if(sessionId){const [session]=await tx`SELECT status FROM sessions WHERE id=${sessionId}`;if(session?.status==='dormant')throw new RunStateConflictError('lifecycle_conflict');}
+  }
+  private async lifecycleContext(tx:postgres.TransactionSql,actor:ActorContext,sessionId:string):Promise<SessionRuntimeContext>{
+    const authorization=await this.authorizeSession(tx,actor,sessionId,{lock:true,write:true});
+    const [session]=await tx`SELECT status FROM sessions WHERE id=${sessionId}`;
+    const [ref]=await tx`SELECT external_session_ref,metadata FROM session_runtime_refs WHERE session_id=${sessionId} ORDER BY (status='active') DESC,created_at DESC,id DESC LIMIT 1`;
+    const contexts=await loadAuthorizedContextRows(tx,{accountId:actor.accountId,agentId:authorization.agent_id,workflowId:authorization.workflow_id,sessionId});
+    return {sessionId,workflowId:authorization.workflow_id,status:session!.status as string,binding:{agentBindingId:authorization.agent_binding_id,agentId:authorization.agent_id,runtimeKind:authorization.runtime_kind,isolationKey:authorization.isolation_key,endpointRef:authorization.endpoint_ref,secretRef:authorization.secret_ref},externalSessionRef:ref?.external_session_ref as string|null,expectedHistoryDigest:typeof ref?.metadata?.historyDigest==='string'?ref.metadata.historyDigest:null,config:await this.loadConfig(tx,sessionId),context:contexts.map(row=>({id:row.id,scope:row.scope,visibility:row.visibility,sourceKind:row.source_kind,sourceRef:row.source_ref,snapshot:row.snapshot,provenance:row.provenance}))};
+  }
+  private async lifecycleFrontier(tx:postgres.TransactionSql,actor:ActorContext,sessionId:string){
+    const context=await this.lifecycleContext(tx,actor,sessionId);
+    const [session]=await tx`SELECT transcript_version,parent_session_id FROM sessions WHERE id=${sessionId}`;
+    const [runtime]=await tx`SELECT id,external_session_ref,metadata FROM session_runtime_refs WHERE session_id=${sessionId} ORDER BY (status='active') DESC,created_at DESC,id DESC LIMIT 1 FOR SHARE`;
+    if(!runtime||!['fake','family-federation'].includes(context.binding.runtimeKind))throw new RunStateConflictError('runtime_capability_unsupported');
+    const configHash=toCanonicalPayload({config:context.config,context:context.context}).hash;
+    let forkReceiptHash:string|null=null;
+    if(session!.parent_session_id){
+      const rows=await tx<CommandReceiptRow[]>`SELECT id,payload_hash,payload_canonical,orchestration_phase,result_type,result_id,result_payload FROM command_receipts WHERE result_id=${sessionId} AND command_type='prepare-fork' AND result_type='session'`;
+      if(rows.length!==1)throw new RunStateConflictError('history_diverged');
+      const parsed=await this.replayPreparedSession(tx,rows[0]!,context.workflowId,'fork');
+      if(!('transcriptPrefix' in parsed))throw new RunStateConflictError('history_diverged');
+      if(toCanonicalPayload(JSON.parse(rows[0]!.payload_canonical)).hash!==rows[0]!.payload_hash)throw new RunStateConflictError('history_diverged');
+      forkReceiptHash=toCanonicalPayload({payloadHash:rows[0]!.payload_hash,result:rows[0]!.result_payload}).hash;
+    }
+    const projected=await this.loadTranscriptProjection(tx,sessionId);
+    const transcript=projected.filter(row=>row.status==='completed').map(row=>({canvasMessageId:row.id,role:row.role,content:row.content}));
+    const historyDigest=toCanonicalPayload(transcript).hash;
+    if(context.binding.runtimeKind==='fake'&&context.expectedHistoryDigest!==historyDigest)throw new RunStateConflictError('history_diverged');
+    return {context,transcript,historyDigest,transcriptVersion:session!.transcript_version as number,configHash,forkReceiptHash,runtimeRefId:runtime.id as string,externalSessionRef:runtime.external_session_ref as string};
+  }
+  async previewLifecycle(input:RuntimeLifecycle.LifecycleCommand){return this.sql.begin(async tx=>{await this.lifecycleWorkflowLock(tx,input.workflowId);await this.authorizeWorkflowMembership(tx,input.actor,input.workflowId);const rows=await tx`SELECT s.id FROM sessions s WHERE workflow_id=${input.workflowId} AND (${input.sessionId??null}::uuid IS NULL OR id=${input.sessionId??null}::uuid) AND status IN ('active','dormant') AND EXISTS(SELECT 1 FROM session_config_revisions c WHERE c.session_id=s.id) ORDER BY id`;if(!rows.length)throw new RunStateConflictError('lifecycle_conflict');const result=[];for(const row of rows){const frontier=await this.lifecycleFrontier(tx,input.actor,row.id as string);result.push({sessionId:row.id as string,...frontier});}await this.lifecycleFinalAuthority(tx,input.actor,input.workflowId,rows.map(row=>row.id as string));return result;});}
+  private async lifecycleFinalAuthority(tx:postgres.TransactionSql,actor:ActorContext,workflowId:string,sessionIds:string[],stage='read'):Promise<void>{
+    await this.hooks.beforeLifecycleFinalAuthority?.(stage);
+    const rows=await tx`SELECT s.id FROM sessions s JOIN workflows w ON w.id=s.workflow_id JOIN accounts a ON a.id=${actor.accountId} AND a.auth_subject=${actor.authSubject} JOIN workspace_members m ON m.workspace_id=w.workspace_id AND m.account_id=a.id JOIN agent_bindings b ON b.id=s.agent_binding_id JOIN agents agent ON agent.id=b.agent_id WHERE w.id=${workflowId} AND s.id=ANY(${sessionIds}::uuid[]) AND m.role IN ('owner','editor','runner') AND b.status IN ('ready','degraded') AND agent.status='active' AND (agent.owner_account_id=a.id OR EXISTS(SELECT 1 FROM agent_access_grants g WHERE g.agent_id=agent.id AND g.account_id=a.id AND g.revoked_at IS NULL)) FOR SHARE OF a,m,b,agent`;
+    if(rows.length!==sessionIds.length)throw new AuthorizationError();
+  }
+  async prepareLifecycle(input:RuntimeLifecycle.LifecycleCommand):Promise<RuntimeLifecycle.PreparedLifecycle>{
+    const operationId=await this.sql.begin(async tx=>{
+      await this.lifecycleWorkflowLock(tx,input.workflowId);await this.authorizeWorkflowMembership(tx,input.actor,input.workflowId);
+      const [member]=await tx`SELECT role FROM workspace_members m JOIN workflows w ON w.workspace_id=m.workspace_id WHERE w.id=${input.workflowId} AND m.account_id=${input.actor.accountId}`;if(!member||!['owner','editor','runner'].includes(member.role as string))throw new AuthorizationError();
+      const payload=toCanonicalPayload({workflowId:input.workflowId,operation:input.operation,sessionId:input.sessionId??null});
+      const [old]=await tx`SELECT * FROM runtime_lifecycle_operations WHERE workflow_id=${input.workflowId} AND account_id=${input.actor.accountId} AND command_key=${input.commandId} FOR UPDATE`;
+      if(old){if(old.payload_hash!==payload.hash||old.payload_canonical!==payload.text)throw new CommandPayloadConflictError(input.commandId);return old.id as string;}
+      const [workflow]=await tx`SELECT status FROM workflows WHERE id=${input.workflowId}`;if(!workflow||!['active','dormant'].includes(workflow.status as string)|| (input.operation==='sleep'&&workflow.status!=='active'))throw new RunStateConflictError('lifecycle_conflict');
+      const candidates=await tx`SELECT s.id,s.status,EXISTS(SELECT 1 FROM session_config_revisions c WHERE c.session_id=s.id) AS configured FROM sessions s WHERE s.workflow_id=${input.workflowId} AND (${input.sessionId??null}::uuid IS NULL OR s.id=${input.sessionId??null}::uuid) ORDER BY s.id`;
+      if(!candidates.length)throw new AuthorizationError();
+      const selected=candidates.filter(row=>row.configured&&['active','dormant'].includes(row.status as string));
+      if(!selected.length||candidates.some(row=>row.configured&&!['active','dormant','closed','archived'].includes(row.status as string)))throw new RunStateConflictError('lifecycle_conflict');
+      const [pending]=await tx`SELECT 1 FROM runtime_lifecycle_operations WHERE workflow_id=${input.workflowId} AND phase IN ('pending','restoring','reconciling') AND (scope='project' OR ${input.sessionId??null}::uuid IS NULL OR target_session_id=${input.sessionId??null}::uuid) LIMIT 1`;if(pending)throw new RunStateConflictError('lifecycle_conflict');
+      const prepared=[];
+      for(const row of selected){
+        await this.authorizeSession(tx,input.actor,row.id as string,{lock:true,write:true});
+        const [active]=await tx`SELECT 1 FROM runs WHERE session_id=${row.id} AND status IN ('queued','running','waiting_approval','reconciling') LIMIT 1`;
+        const [cancel]=await tx`SELECT 1 FROM run_cancel_commands WHERE session_id=${row.id} AND phase IN ('requested','dispatched','unknown') LIMIT 1`;
+        const [command]=await tx`SELECT 1 FROM command_receipts c WHERE c.result_id=${row.id} AND c.orchestration_phase IN ('canvas_prepared','runtime_dispatched','runtime_known','reconciling','retryable_failure') AND NOT (c.orchestration_phase='canvas_prepared' AND c.completed_at IS NOT NULL AND c.result_type='session' AND c.result_payload->>'status'='active' AND c.command_type IN ('prepare-family-root-session','create-root-session','prepare-anchored-session') AND EXISTS(SELECT 1 FROM family_runtime_sessions fs JOIN agent_bindings b ON b.id=fs.agent_binding_id AND b.runtime_kind='family-federation' WHERE fs.session_id=${row.id} AND fs.state='bound' AND fs.external_session_ref IS NOT NULL)) LIMIT 1`;
+        if(active||cancel||command)throw new RunStateConflictError('lifecycle_conflict');
+        if(input.operation==='sleep'&&row.status==='dormant')continue;
+        if(input.operation==='wake'&&row.status!=='dormant')throw new RunStateConflictError('lifecycle_conflict');
+        const frontier=await this.lifecycleFrontier(tx,input.actor,row.id as string);
+        let checkpointId:string|null=null;
+        if(input.operation==='wake'){const [checkpoint]=await tx`SELECT id FROM runtime_checkpoints WHERE session_id=${row.id} ORDER BY created_at DESC,id DESC LIMIT 1`;if(!checkpoint)throw new RunStateConflictError('history_diverged');checkpointId=checkpoint.id as string;}
+        const expected=input.preflight?.find(item=>item.sessionId===row.id);if(input.preflight&&(!expected||expected.configHash!==frontier.configHash||expected.runtimeRefId!==frontier.runtimeRefId||expected.historyDigest!==frontier.historyDigest||expected.transcriptVersion!==frontier.transcriptVersion))throw new RunStateConflictError('lifecycle_conflict');
+        prepared.push({sessionId:row.id as string,frontier,checkpointId});
+      }
+      if(!prepared.length)throw new RunStateConflictError('lifecycle_conflict');
+      const id=randomUUID();await tx`INSERT INTO runtime_lifecycle_operations(id,workflow_id,account_id,command_key,operation,scope,target_session_id,payload_canonical,payload_hash,phase) VALUES(${id},${input.workflowId},${input.actor.accountId},${input.commandId},${input.operation},${input.sessionId?'session':'project'},${input.sessionId??null},${payload.text},${payload.hash},${input.operation==='sleep'?'pending':'restoring'})`;
+      for(const step of prepared){const f=step.frontier;const frozen={runtimeRefId:f.runtimeRefId,externalSessionRef:f.externalSessionRef,historyDigest:f.historyDigest,transcriptVersion:f.transcriptVersion,configHash:f.configHash,forkReceiptHash:f.forkReceiptHash};await tx`INSERT INTO runtime_lifecycle_steps(operation_id,workflow_id,session_id,phase,frozen,checkpoint_id,release_command_id,restore_command_id) VALUES(${id},${input.workflowId},${step.sessionId},${input.operation==='sleep'?'prepared':'sealed'},${tx.json(frozen)},${step.checkpointId},${randomUUID()},${randomUUID()})`;}
+      return id;
+    });return this.getLifecycle({actor:input.actor,workflowId:input.workflowId,operationId});
+  }
+  async getLifecycle(input:{actor:ActorContext;workflowId:string;operationId:string}):Promise<RuntimeLifecycle.PreparedLifecycle>{
+    return this.sql.begin(async tx=>{
+      await this.lifecycleWorkflowLock(tx,input.workflowId);await this.authorizeWorkflowMembership(tx,input.actor,input.workflowId);
+      const [operation]=await tx`SELECT * FROM runtime_lifecycle_operations WHERE id=${input.operationId} AND workflow_id=${input.workflowId} AND account_id=${input.actor.accountId}`;if(!operation)throw new AuthorizationError();
+      const rows=await tx`SELECT s.*,c.envelope,c.envelope_hash,c.config_revision_id AS checkpoint_config_revision_id,cfg.version AS checkpoint_config_version FROM runtime_lifecycle_steps s LEFT JOIN runtime_checkpoints c ON c.id=s.checkpoint_id LEFT JOIN session_config_revisions cfg ON cfg.id=c.config_revision_id WHERE operation_id=${input.operationId} ORDER BY session_id`;
+      const steps:RuntimeLifecycle.LifecycleStep[]=[];
+      for(const row of rows){const f=row.frozen as {runtimeRefId:string;externalSessionRef:string;historyDigest:string;transcriptVersion:number;configHash:string;forkReceiptHash:string|null};const current=await this.lifecycleFrontier(tx,input.actor,row.session_id as string);
+        const complete=['active','dormant'].includes(operation.phase as string);
+        if(!complete&&(current.transcriptVersion!==f.transcriptVersion||current.configHash!==f.configHash||current.forkReceiptHash!==f.forkReceiptHash||current.historyDigest!==f.historyDigest))throw new RunStateConflictError('history_diverged');
+        if(row.envelope){const e=row.envelope as RuntimeLifecycle.CheckpointEnvelope;
+          if(toCanonicalPayload(e).hash!==row.envelope_hash||e.version!==1||!['fake','family-federation'].includes(e.runtimeKind)||e.runtimeKind!==current.context.binding.runtimeKind||typeof e.runtimeVersion!=='string'||!e.runtimeVersion||typeof e.adapterVersion!=='string'||!e.adapterVersion||!Number.isInteger(e.configVersion)||e.configVersion<1||e.configVersion!==row.checkpoint_config_version||e.workflowId!==input.workflowId||e.sessionId!==row.session_id||e.sourceRuntimeRefId!==f.runtimeRefId||e.agentBindingId!==current.context.binding.agentBindingId||e.configRevisionId!==row.checkpoint_config_revision_id||e.configHash!==f.configHash||e.transcriptVersion!==f.transcriptVersion||e.historyDigest!==f.historyDigest||e.forkReceiptHash!==f.forkReceiptHash||e.payloadHash!==f.historyDigest)throw new RunStateConflictError('history_diverged');
+        }
+        steps.push({...f,sessionId:row.session_id as string,phase:row.phase as string,releaseCommandId:row.release_command_id as string,restoreCommandId:row.restore_command_id as string,checkpointId:row.checkpoint_id as string|null,envelope:row.envelope as RuntimeLifecycle.CheckpointEnvelope|null,context:current.context,transcript:current.transcript,controlEvidence:row.control_evidence as RuntimeLifecycle.FamilySessionControlEvidence|null,knownResult:row.known_result as RuntimeLifecycle.LifecycleStep['knownResult']});
+      }
+      await this.lifecycleFinalAuthority(tx,input.actor,input.workflowId,steps.map(step=>step.sessionId));
+      const phase=operation.phase as RuntimeLifecycle.LifecycleState;
+      return {status:{operationId:input.operationId,commandKey:operation.command_key as string,workflowId:input.workflowId,scope:operation.scope as 'project'|'session',operation:operation.operation as 'sleep'|'wake',phase,sessions:steps.map(step=>({sessionId:step.sessionId,state:phase}))},steps};
+    });
+  }
+  async claimLifecycleStep(input:{actor:ActorContext;workflowId:string;operationId:string;sessionId:string;from:string;to:string}):Promise<boolean>{
+    await this.getLifecycle(input);return this.sql.begin(async tx=>{await this.lifecycleWorkflowLock(tx,input.workflowId);await this.authorizeSession(tx,input.actor,input.sessionId,{lock:true,write:true});const changed=await tx`UPDATE runtime_lifecycle_steps s SET phase=${input.to},updated_at=now() FROM runtime_lifecycle_operations o WHERE s.operation_id=o.id AND o.id=${input.operationId} AND o.account_id=${input.actor.accountId} AND o.phase IN ('pending','restoring','reconciling') AND s.session_id=${input.sessionId} AND s.phase=${input.from} RETURNING s.session_id`;await this.lifecycleFinalAuthority(tx,input.actor,input.workflowId,[input.sessionId]);return changed.length===1;});
+  }
+  async sealCheckpoint(input:{actor:ActorContext;workflowId:string;operationId:string;sessionId:string;envelope:RuntimeLifecycle.CheckpointEnvelope}):Promise<void>{
+    const prepared=await this.getLifecycle(input);const step=prepared.steps.find(s=>s.sessionId===input.sessionId);if(!step)throw new AuthorizationError();const e=input.envelope;
+    if(e.version!==1||e.workflowId!==input.workflowId||e.sessionId!==step.sessionId||e.sourceRuntimeRefId!==step.runtimeRefId||e.agentBindingId!==step.context.binding.agentBindingId||e.configRevisionId!==step.context.config.id||e.configVersion!==step.context.config.version||e.configHash!==step.configHash||e.transcriptVersion!==step.transcriptVersion||e.historyDigest!==step.historyDigest||e.forkReceiptHash!==step.forkReceiptHash||toCanonicalPayload(e.snapshot.format==='hermes-state-v1'?e.snapshot.canvasTranscript:e.snapshot.payload).hash!==e.payloadHash||e.payloadHash!==e.historyDigest)throw new RunStateConflictError('history_diverged');
+    if(e.snapshot.format==='hermes-state-v1'){
+      const snapshot=e.snapshot;const approved=step.controlEvidence;
+      if(!approved||approved.format!=='hermes-state-v1'||approved.historySha256!==snapshot.historySha256||approved.messageCount!==snapshot.messageCount||approved.externalSessionRef!==snapshot.externalSessionRef||approved.lastInvocationRef!==snapshot.lastInvocationRef||approved.lastTurnPromptSha256!==snapshot.lastTurnPromptSha256||approved.lastTurnResponseSha256!==snapshot.lastTurnResponseSha256)throw new RunStateConflictError('history_diverged');
+    }
+    if(step.envelope){if(toCanonicalPayload(step.envelope).hash!==toCanonicalPayload(e).hash)throw new RunStateConflictError('history_diverged');return;}
+    await this.sql.begin(async tx=>{await this.lifecycleWorkflowLock(tx,input.workflowId);await this.authorizeSession(tx,input.actor,input.sessionId,{lock:true,write:true});const current=await this.lifecycleFrontier(tx,input.actor,input.sessionId);if(current.transcriptVersion!==step.transcriptVersion||current.configHash!==step.configHash||current.historyDigest!==step.historyDigest||current.forkReceiptHash!==step.forkReceiptHash||current.runtimeRefId!==step.runtimeRefId||current.externalSessionRef!==step.externalSessionRef)throw new RunStateConflictError('history_diverged');const id=randomUUID();await tx`INSERT INTO runtime_checkpoints(id,workflow_id,session_id,agent_binding_id,source_runtime_ref_id,source_external_ref,config_revision_id,created_by_account_id,envelope,envelope_hash) VALUES(${id},${input.workflowId},${input.sessionId},${e.agentBindingId},${step.runtimeRefId},${step.externalSessionRef},${e.configRevisionId},${input.actor.accountId},${tx.json(e as unknown as postgres.JSONValue)},${toCanonicalPayload(e).hash})`;const changed=await tx`UPDATE runtime_lifecycle_steps SET checkpoint_id=${id},phase='sealed',updated_at=now() WHERE operation_id=${input.operationId} AND session_id=${input.sessionId} AND phase='exporting' RETURNING session_id`;if(!changed.length)throw new RunStateConflictError('lifecycle_conflict');await this.lifecycleFinalAuthority(tx,input.actor,input.workflowId,[input.sessionId]);});
+  }
+  async recordLifecycleResult(input:{actor:ActorContext;workflowId:string;operationId:string;sessionId:string;phase:string;result?:{externalSessionRef:string;runtimeVersion:string;historyDigest:string}}):Promise<void>{
+    await this.getLifecycle(input);await this.sql.begin(async tx=>{await this.lifecycleWorkflowLock(tx,input.workflowId);await this.authorizeSession(tx,input.actor,input.sessionId,{lock:true,write:true});const [row]=await tx`SELECT s.phase,s.frozen,o.account_id FROM runtime_lifecycle_steps s JOIN runtime_lifecycle_operations o ON o.id=s.operation_id WHERE s.operation_id=${input.operationId} AND s.session_id=${input.sessionId} FOR UPDATE OF s`;if(!row||row.account_id!==input.actor.accountId)throw new AuthorizationError();
+      if(input.phase==='released'&&row.phase!=='releasing'||input.phase==='known'&&row.phase!=='restoring')throw new RunStateConflictError('lifecycle_conflict');
+      if(input.result&&input.result.historyDigest!==(row.frozen as {historyDigest:string}).historyDigest)throw new RunStateConflictError('history_diverged');
+      await tx`UPDATE runtime_lifecycle_steps SET phase=${input.phase},known_result=${input.result?tx.json(input.result):null},updated_at=now() WHERE operation_id=${input.operationId} AND session_id=${input.sessionId}`;
+      if(input.phase==='reconciling')await tx`UPDATE runtime_lifecycle_operations SET phase='reconciling',updated_at=now() WHERE id=${input.operationId}`;
+      else if(input.phase==='sealed')await tx`UPDATE runtime_lifecycle_operations SET phase=CASE WHEN operation='sleep' THEN 'pending' ELSE 'restoring' END,updated_at=now() WHERE id=${input.operationId}`;
+      await this.lifecycleFinalAuthority(tx,input.actor,input.workflowId,[input.sessionId]);
+    });
+  }
+  async finalizeLifecycle(input:{actor:ActorContext;workflowId:string;operationId:string}):Promise<RuntimeLifecycle.LifecycleStatus>{
+    const prepared=await this.getLifecycle(input);if(['active','dormant'].includes(prepared.status.phase))return prepared.status;
+    await this.sql.begin(async tx=>{await this.lifecycleWorkflowLock(tx,input.workflowId);const [op]=await tx`SELECT * FROM runtime_lifecycle_operations WHERE id=${input.operationId} AND account_id=${input.actor.accountId} FOR UPDATE`;if(!op)throw new AuthorizationError();
+      const rows=await tx`SELECT * FROM runtime_lifecycle_steps WHERE operation_id=${input.operationId} ORDER BY session_id FOR UPDATE`;
+      if(rows.some(row=>row.phase!==(op.operation==='sleep'?'released':'known')))throw new RunStateConflictError('lifecycle_conflict');
+      for(const row of rows){const sid=row.session_id as string;await this.authorizeSession(tx,input.actor,sid,{lock:true,write:true});const frozen=row.frozen as {runtimeRefId:string;externalSessionRef:string;historyDigest:string;configHash:string;transcriptVersion:number;forkReceiptHash:string|null};const current=await this.lifecycleFrontier(tx,input.actor,sid);if(current.configHash!==frozen.configHash||current.transcriptVersion!==frozen.transcriptVersion||current.historyDigest!==frozen.historyDigest||current.forkReceiptHash!==frozen.forkReceiptHash||current.runtimeRefId!==frozen.runtimeRefId||current.externalSessionRef!==frozen.externalSessionRef)throw new RunStateConflictError('history_diverged');
+        if(op.operation==='sleep'){await tx`UPDATE session_runtime_refs SET status='historical',is_primary=false,updated_at=now() WHERE id=${frozen.runtimeRefId}`;await tx`UPDATE sessions SET status='dormant',updated_at=now() WHERE id=${sid}`;await tx`UPDATE session_nodes SET growth_state='dormant',updated_at=now() WHERE session_id=${sid}`;}
+        else{const result=row.known_result as {externalSessionRef:string;runtimeVersion:string;historyDigest:string};if(!result||result.historyDigest!==frozen.historyDigest||result.externalSessionRef===current.externalSessionRef)throw new RunStateConflictError('history_diverged');await tx`INSERT INTO session_runtime_refs(id,session_id,agent_binding_id,external_session_ref,runtime_version,status,is_primary,metadata) VALUES(${randomUUID()},${sid},${current.context.binding.agentBindingId},${result.externalSessionRef},${result.runtimeVersion},'active',true,${tx.json(current.context.binding.runtimeKind==='family-federation'?{historyAuthority:'external',localHistoryDigest:null}:{historyDigest:result.historyDigest,replayStatus:'complete',checkpointId:row.checkpoint_id,restoreCommandId:row.restore_command_id,previousRuntimeRefId:frozen.runtimeRefId})})`;if(current.context.binding.runtimeKind==='family-federation'){const changed=await tx`UPDATE family_runtime_sessions SET external_session_ref=${result.externalSessionRef},updated_at=now() WHERE session_id=${sid} AND account_id=${input.actor.accountId} AND agent_binding_id=${current.context.binding.agentBindingId} AND state='bound' AND external_session_ref=${frozen.externalSessionRef} RETURNING session_id`;if(changed.length!==1)throw new RunStateConflictError('history_diverged');}await tx`UPDATE sessions SET status='active',updated_at=now() WHERE id=${sid}`;await tx`UPDATE session_nodes SET growth_state='active',updated_at=now() WHERE session_id=${sid}`;await tx`UPDATE runtime_lifecycle_steps SET phase='attached',updated_at=now() WHERE operation_id=${input.operationId} AND session_id=${sid}`;}
+      }
+      if(op.operation==='sleep')await tx`UPDATE runtime_lifecycle_operations SET phase='pending',updated_at=now() WHERE id=${input.operationId}`;
+      if(op.scope==='project')await tx`UPDATE workflows SET status=${op.operation==='sleep'?'dormant':'active'},updated_at=now() WHERE id=${input.workflowId}`;
+      await tx`UPDATE runtime_lifecycle_operations SET phase=${op.operation==='sleep'?'dormant':'active'},updated_at=now() WHERE id=${input.operationId}`;
+      await this.lifecycleFinalAuthority(tx,input.actor,input.workflowId,rows.map(row=>row.session_id as string),'finalize');
+    });return (await this.getLifecycle(input)).status;
+  }
+
   async resetTestData(): Promise<void> {
     assertResetAllowed(this.databaseUrl);
     await this.sql.unsafe(`
       TRUNCATE TABLE
-        domain_events, runtime_compensations, run_events, command_receipts,
+        canvas_artifacts, domain_events, runtime_compensations, run_events, command_receipts,
         bootstrap_receipts, context_refs, tool_approval_decisions, tool_grants,
         runs, messages, session_config_revisions, session_edges, session_nodes,
         session_runtime_refs, sessions, branch_anchors, trunk_revisions, workflows,

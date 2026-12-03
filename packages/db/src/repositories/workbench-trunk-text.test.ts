@@ -1,0 +1,4 @@
+import{expect,it}from'vitest';import{workbenchTrunkText}from'./workbench-trunk-text';
+it('shows the formal source goal and summary instead of silently returning an empty trunk',()=>expect(workbenchTrunkText({type:'document',blocks:[{type:'family-work-source',schemaVersion:'family-work-source/1.0',goal:'路径 /workspace/project',summary:'原始说明'}]})).toBe('路径 /workspace/project\n\n原始说明'));
+it('preserves rich text and newlines after normal workbench revision',()=>expect(workbenchTrunkText({type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'第一段'}]},{type:'paragraph',content:[{type:'text',text:'第二段'}]}]})).toBe('第一段\n第二段'));
+it.each([{type:'document',blocks:[{type:'family-work-source',goal:'Incomplete'}]},{type:'document',blocks:[{type:'unsupported-table',text:'must not disappear'}]}])('refuses unsupported formal block content rather than exposing an empty editable document',value=>expect(()=>workbenchTrunkText(value)).toThrow('UNAVAILABLE'));

@@ -326,6 +326,7 @@ async function createIdempotencyLyingHarness(options: {
           (value) => target.forkSession(value),
         );
       }
+      if(property==='restoreSnapshot'&&options.restoreReplay===false){return async(input:RestoreInput)=>{const key=bindingScopedKey(input.binding,input.commandId);if(restores.has(key))throw idempotencyConflict('Deliberately non-replaying restore fixture');const result=await target.restoreSnapshot(input);restores.set(key,{input:structuredClone(input),result:structuredClone(result)});return result;};}
       if (property === 'restoreSnapshot' && options.restoreReplay !== false) {
         return (input: RestoreInput) => replaySessionCommand(
           input,
@@ -1259,7 +1260,10 @@ describe('DeterministicFakeRuntime contract', () => {
         perSessionMcpPolicy: 'unsupported',
         clientIdempotency: 'unsupported',
         exactlyOneTerminalEvent: 'native',
+        snapshotExport: 'native',
         snapshotRestore: 'native',
+        sessionEnumeration: 'native',
+      sessionRelease: 'native',
         runtimeModelCatalog: 'native',
       });
     } finally {
@@ -1923,4 +1927,10 @@ describe('DeterministicFakeRuntime contract', () => {
       externalSessionRef: second.externalSessionRef,
     })).externalSessionRef).toBe(second.externalSessionRef);
   });
+});
+
+it('consumes exactly one before-event permission for each produced event',async()=>{
+ let calls=0;let secondEntered!:()=>void;let release!:()=>void;const reachedSecond=new Promise<void>(resolve=>{secondEntered=resolve;});const gate=new Promise<void>(resolve=>{release=resolve;});
+ const runtime=new DeterministicFakeRuntime({beforeEvent:async()=>{calls++;if(calls===2){secondEntered();await gate;}}});const session=await create(runtime,'single-step');const run=await start(runtime,session,'single-step');const iterator=eventsFor(runtime,session,run,'single-step')[Symbol.asyncIterator]();const next=iterator.next();
+ try{expect(await Promise.race([next.then(()=>true),reachedSecond.then(()=>false)])).toBe(true);expect(calls).toBe(1);}finally{release();await next;await iterator.return?.();}
 });

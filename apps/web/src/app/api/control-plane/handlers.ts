@@ -151,3 +151,20 @@ export function makeTranscriptHandler({
     }
   };
 }
+
+export { makeFamilyWorkflowHandler, makeFamilyWorkflowRevokeHandler } from './family-workflow-handlers';
+
+const RunCommandSchema=z.object({commandId:z.uuid()}).strict();
+export function makeRunStatusHandler({service,actor}:{service:Pick<SessionService,'getRunStatus'>;actor:ActorContext}){
+ return async(request:Request,{runId}:{runId:string}):Promise<Response>=>{try{return noStoreJson(await service.getRunStatus({actor,runId:parseUuid(runId),after:parseAfter(request)}));}catch(reason){return errorResponse(reason);}};
+}
+export function makeCancelRunHandler({service,actor}:{service:Pick<SessionService,'cancelRun'>;actor:ActorContext}){
+ return async(request:Request,{runId}:{runId:string}):Promise<Response>=>{try{const body=await parseJson(request,RunCommandSchema);return noStoreJson(await service.cancelRun({actor,runId:parseUuid(runId),...body}),{status:202});}catch(reason){return errorResponse(reason);}};
+}
+export function makeRetryRunHandler({service,actor}:{service:Pick<SessionService,'retryRun'>;actor:ActorContext}){
+ return async(request:Request,{runId}:{runId:string}):Promise<Response>=>{try{const body=await parseJson(request,RunCommandSchema);return noStoreJson(await service.retryRun({actor,runId:parseUuid(runId),...body}),{status:202});}catch(reason){return errorResponse(reason);}};
+}
+
+const LifecycleSchema=z.object({commandId:z.uuid(),operation:z.enum(['sleep','wake']),sessionId:z.uuid().optional()}).strict();
+export function makeLifecycleHandler({service,actor}:{service:Pick<SessionService,'lifecycle'>;actor:ActorContext}){return async(request:Request,{workflowId}:{workflowId:string}):Promise<Response>=>{try{const input=await parseJson(request,LifecycleSchema);return noStoreJson(await service.lifecycle({actor,workflowId:parseUuid(workflowId),...input}),{status:202});}catch(reason){return errorResponse(reason);}};}
+export function makeLifecycleStatusHandler({service,actor}:{service:Pick<SessionService,'lifecycleStatus'>;actor:ActorContext}){return async({workflowId,operationId}:{workflowId:string;operationId:string}):Promise<Response>=>{try{return noStoreJson(await service.lifecycleStatus({actor,workflowId:parseUuid(workflowId),operationId:parseUuid(operationId)}));}catch(reason){return errorResponse(reason);}};}

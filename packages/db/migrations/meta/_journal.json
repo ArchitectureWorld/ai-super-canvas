@@ -64,6 +64,202 @@
       "when": 1785050310077,
       "tag": "0008_transcript_version_backfill",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1787821690606,
+      "tag": "0009_family_workflow_integrations",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1787822000000,
+      "tag": "0010_family_workflow_revocation",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1787823000000,
+      "tag": "0011_canvas_artifacts",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1787994000000,
+      "tag": "0012_family_person_projection",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1787995000000,
+      "tag": "0013_family_agent_lazy_runtime",
+      "breakpoints": false
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1788060000000,
+      "tag": "0014_family_prompt_authority",
+      "breakpoints": false
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1791446400000,
+      "tag": "0015_family_durable_results",
+      "breakpoints": false
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1791446416000,
+      "tag": "0016_family_workflow_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1791446417000,
+      "tag": "0017_steady_menace",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1791446418000,
+      "tag": "0018_strong_millenium_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1791446419000,
+      "tag": "0019_bizarre_groot",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1791446420000,
+      "tag": "0020_sturdy_nightmare",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1791446421000,
+      "tag": "0021_run_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1791446422000,
+      "tag": "0022_run_retry_lineage",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1791446423000,
+      "tag": "0023_run_cancel_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1791446424000,
+      "tag": "0024_runtime_checkpoints",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1791446425000,
+      "tag": "0025_runtime_lifecycle_invariants",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1791446426000,
+      "tag": "0026_checkpoint_codec_invariants",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1791446427000,
+      "tag": "0027_checkpoint_metadata_invariants",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1791446428000,
+      "tag": "0028_checkpoint_config_revision",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1791446429000,
+      "tag": "0029_process_authority_epoch",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1791446430000,
+      "tag": "0030_shared_project_members",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1791446431000,
+      "tag": "0031_code_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1791446432000,
+      "tag": "0032_document_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1791446433000,
+      "tag": "0033_formal_workbench_projection",
+      "breakpoints": false
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1791446434000,
+      "tag": "0034_family_text_checkpoints",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1791446435000,
+      "tag": "0035_family_checkpoint_lineage",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1791446436000,
+      "tag": "0036_hermes_native_checkpoints",
+      "breakpoints": true
     }
   ]
 }

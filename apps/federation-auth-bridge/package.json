@@ -1,0 +1,22 @@
+{
+  "name": "@ai-super-canvas/federation-auth-bridge",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "lint": "eslint src test",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@ai-super-canvas/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "24.4.0",
+    "esbuild": "0.28.1",
+    "eslint": "9.39.5",
+    "typescript": "6.0.3",
+    "vitest": "4.1.10"
+  }
+}

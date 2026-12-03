@@ -1,0 +1,30 @@
+.workbench-shell{display:grid;grid-template-columns:240px minmax(0,1fr);height:100dvh;min-height:0;overflow:hidden;background:var(--surface);color:var(--text)}
+.workbench-shell-sidebar{min-height:0;overflow-y:auto;padding:20px 12px;display:flex;flex-direction:column;gap:12px;background:var(--canvas-bg);border-right:1px solid var(--line)}
+.workbench-shell-brand a{color:var(--text);text-decoration:none}
+.workbench-shell-brand{padding:4px 12px 8px;font-size:17px;font-weight:750}
+.workbench-shell .workbench-platform-nav{display:grid;gap:4px}
+.workbench-shell .workbench-platform-nav a{min-height:44px;border-radius:9px;color:var(--text-secondary);text-decoration:none}
+.workbench-shell .workbench-platform-nav a[aria-current="page"]{background:var(--surface-raised);color:var(--text);font-weight:650}
+.workbench-shell-secondary{min-width:0}.workbench-shell-secondary ul{list-style:none;margin:0;padding:0}.workbench-shell-secondary a{display:block;min-height:44px;padding:10px 12px;border-radius:9px;color:var(--text);text-decoration:none;overflow-wrap:anywhere}.workbench-shell-secondary a[aria-current="page"]{background:var(--surface-raised)}
+.workbench-shell-secondary h2{font-size:12px;color:var(--muted);margin:16px 12px 6px}.workbench-shell-secondary p{font-size:13px;color:var(--muted);margin:8px 12px}
+.workbench-shell-footer{margin-top:auto;padding:16px 8px 0;font-size:12px;color:var(--muted)}.workbench-shell-footer .theme-control{display:flex;flex-wrap:wrap;margin:12px 0 0;gap:8px}
+.workbench-shell-main{container-type:inline-size;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:auto}.workbench-shell-main>.product-workbench{min-width:0;min-height:0;flex:1}.workbench-shell-mobile-bar{display:none}
+.workbench-shell .personal-chat-shell{display:block;grid-template-columns:none;height:100%}
+.workbench-shell .workbench-body{min-width:0}.workbench-shell .workbench-header{min-height:58px;gap:12px;justify-content:space-between}
+.workbench-shell :is(a,button,select):focus-visible{outline:2px solid var(--brand);outline-offset:3px}
+.workbench-shell-drawer{width:min(320px,calc(100vw - 40px));height:100dvh;max-height:100dvh;max-width:100vw;margin:0 auto 0 0;padding:0;border:1px solid var(--line);border-radius:0;background:var(--canvas-bg);color:var(--text);overflow:auto}
+.workbench-shell-drawer::backdrop{background:rgb(0 0 0 / 40%)}.workbench-shell-drawer .chat-dialog-content{display:flex;flex-direction:column;min-height:100%;padding:16px 12px}.workbench-shell-drawer .chat-dialog-content>div{display:flex;flex-direction:column;flex:1;gap:12px}.workbench-shell-drawer .chat-dialog-content>header{display:flex;justify-content:space-between;align-items:center;gap:12px}.workbench-shell-drawer h2{font-size:16px}.workbench-shell-drawer button{min-height:44px}.workbench-shell-drawer .chat-icon-button{display:grid;place-items:center;width:44px;border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:8px}
+.workbench-shell .canvas-project-workspace{height:100%;min-height:0}
+.workbench-shell .canvas-project-workspace .growth-workspace{min-height:0}
+@media(max-width:700px){.workbench-shell-sidebar{display:none}.workbench-shell{grid-template-columns:minmax(0,1fr)}.workbench-shell-mobile-bar{display:flex;flex:none;min-height:52px;padding:4px 12px;border-bottom:1px solid var(--line);background:var(--canvas-bg)}.workbench-shell-mobile-bar button{display:flex;align-items:center;gap:10px;min-height:44px;border:0;background:transparent;color:var(--text);font:inherit}.workbench-shell-main>.personal-chat-product{height:0;flex:1}.workbench-shell .workbench-header{padding:10px 14px}}
+
+@container (max-width:1000px){
+ .workbench-shell .canvas-project-workspace .workbench-project-controls{flex-wrap:wrap;min-height:98px;gap:6px;padding:8px 10px}
+ .workbench-shell .canvas-project-workspace .workbench-project-controls h1{flex:1;min-width:100px;max-width:none}
+ .workbench-shell .canvas-project-workspace .project-toolbar-spacer{flex-basis:100%;flex-grow:0;height:0}
+ .workbench-shell .canvas-project-workspace .workbench-project-controls button{flex:1;min-height:40px;padding:8px;font-size:12px}
+}
+.workbench-shell-secondary button{min-height:44px;padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text);font:inherit;cursor:pointer}
+.workbench-shell-secondary button:disabled{opacity:.45;cursor:default}
+.workbench-shell-secondary .chat-new-conversation{display:flex;align-items:center;gap:10px;width:100%;text-align:left}
+.workbench-shell-secondary :is(button,a):hover:not(:disabled){background:var(--surface-raised)}

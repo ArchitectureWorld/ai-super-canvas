@@ -22,10 +22,13 @@ describe('public repository standards', () => {
     await expect(readRepositoryFile(relativePath)).resolves.not.toHaveLength(0);
   });
 
-  it('documents the authoritative integration command and UI prototype limitation', async () => {
+  it('documents the authoritative integration command and browser authority boundary', async () => {
     const readme = await readRepositoryFile('README.md');
 
     expect(readme).toContain('pnpm test:integration:docker');
-    expect(readme).toContain('localStorage prototype');
+    expect(readme).toContain('/session-alpha');
+    expect(readme).toContain('messages, Runs, and Events are not stored in localStorage');
+    expect(readme).toContain('/legacy-prototype');
+    expect(readme).toContain('must not receive new business behavior');
   });
 });

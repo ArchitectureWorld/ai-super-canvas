@@ -1,0 +1,19 @@
+'use client';
+import Link from 'next/link';
+import {z} from 'zod';
+import {verifyDocumentSourceSnapshot,type DocumentSourceSnapshot} from '@ai-super-canvas/core';
+import {isCurrentPageNavigationClick,type NavigationClick} from './project-overview-state';
+const revision=z.number().int().positive();
+const locatorSchema=z.object({workflowId:z.uuid(),documentId:z.uuid(),documentRevision:revision,proposalId:z.uuid(),artifactId:z.uuid(),artifactHash:z.string().regex(/^[a-f0-9]{64}$/),artifactRevision:revision}).strict();
+export type PublishedDocumentLocator=z.infer<typeof locatorSchema>;
+export const publishedDocumentReturnHref='/?view=projects#selected-project-summary';
+export function publishedDocumentHref(value:PublishedDocumentLocator){const locator=locatorSchema.parse(value);return '/?'+new URLSearchParams({view:'projects',project:locator.workflowId,documentId:locator.documentId,documentRevision:String(locator.documentRevision),proposalId:locator.proposalId,artifactId:locator.artifactId,artifactHash:locator.artifactHash,artifactRevision:String(locator.artifactRevision)});}
+export function hasPublishedDocumentLocator(params:Pick<URLSearchParams,'has'>){return ['documentId','documentRevision','proposalId','artifactId','artifactHash','artifactRevision'].some(field=>params.has(field));}
+export function parsePublishedDocumentLocator(params:Pick<URLSearchParams,'get'|'getAll'>):PublishedDocumentLocator|null{
+ const fields=['project','documentId','documentRevision','proposalId','artifactId','artifactHash','artifactRevision'];if(fields.some(field=>params.getAll(field).length!==1))return null;
+ const doc=params.get('documentRevision')!,artifact=params.get('artifactRevision')!;if(!/^[1-9][0-9]*$/.test(doc)||!/^[1-9][0-9]*$/.test(artifact))return null;
+ const parsed=locatorSchema.safeParse({workflowId:params.get('project'),documentId:params.get('documentId'),documentRevision:Number(doc),proposalId:params.get('proposalId'),artifactId:params.get('artifactId'),artifactHash:params.get('artifactHash'),artifactRevision:Number(artifact)});return parsed.success?parsed.data:null;
+}
+export async function verifyPublishedDocumentVersion(locator:PublishedDocumentLocator,value:unknown,sha256:(text:string)=>Promise<string>){const target=locatorSchema.parse(locator);const snapshot=await verifyDocumentSourceSnapshot(value,sha256);if(snapshot.workflowId!==target.workflowId||snapshot.proposalId!==target.proposalId||snapshot.artifactId!==target.artifactId||snapshot.artifactHash!==target.artifactHash||snapshot.artifactRevision!==target.artifactRevision||snapshot.document.documentId!==target.documentId||snapshot.document.documentRevision!==target.documentRevision)throw new Error('Native document locator mismatch');return snapshot;}
+export type PublishedDocumentVersionState={status:'loading'}|{status:'error'}|{status:'ready';snapshot:DocumentSourceSnapshot};
+export function PublishedDocumentVersionPanel({state,onReturn}:{state:PublishedDocumentVersionState;onReturn:(event:NavigationClick&{currentTarget:{href:string}})=>void}){return <section className="workbench-panel" aria-label="已发布文稿精确版本" data-testid="published-document-version" data-version-state={state.status}><Link href={publishedDocumentReturnHref} data-testid="published-document-return" onClick={event=>{if(isCurrentPageNavigationClick(event))onReturn(event);}}>返回已选项目摘要</Link>{state.status==='loading'?<p role="status">正在复核权限并读取精确文稿版本…</p>:state.status==='error'?<p role="alert">此文稿版本暂不可读取；请返回摘要重新读取。</p>:<><h2>文稿精确版本</h2><small>{state.snapshot.document.documentId}</small><p>文稿版本 {state.snapshot.document.documentRevision} · 产物版本 {state.snapshot.artifactRevision} · 未验证</p><small data-version-artifact-id={state.snapshot.artifactId} data-version-artifact-hash={state.snapshot.artifactHash}>{state.snapshot.artifactHash}</small><pre data-testid="published-document-version-text">{state.snapshot.renderedText}</pre></>}</section>;}

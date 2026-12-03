@@ -8,6 +8,7 @@ allowBuilds:
   unrs-resolver: true
 
 overrides:
+  source-map-js: "1.2.2"
   sharp: "0.35.5"
   postcss: "8.5.28"
   browserslist: "4.28.7"

@@ -133,18 +133,32 @@ export class RunEventPump implements RunEventPumpPort {
     return this.repository.reconcileOrphanedRuns();
   }
 
+  private async *authorizedRunEvents(input:{actor:ActorContext;runId:string},request:Parameters<RuntimeAdapter['streamRunEvents']>[0]):AsyncIterable<RuntimeEvent> {
+    const iterator=this.runtime.streamRunEvents(request)[Symbol.asyncIterator]();
+    try {
+      while(true){
+        await this.repository.getRunRuntimeContext({...input,write:true});
+        const next=await iterator.next();if(next.done)return;yield next.value;
+      }
+    } finally {await iterator.return?.();}
+  }
+
   private async consume(input: {
     actor: ActorContext;
     runId: string;
   }): Promise<void> {
-    const context = await this.repository.getRunRuntimeContext(input);
+    const context = await this.repository.getRunRuntimeContext({...input,write:true});
+    if (context.binding.runtimeKind === 'family-federation') return;
     if (!context.externalRunRef) {
+      throw new RunEventPumpFailure('runtime_run_ref_missing');
+    }
+    if (!context.externalSessionRef) {
       throw new RunEventPumpFailure('runtime_run_ref_missing');
     }
     const binding = toRuntimeBinding(context.binding);
     let terminalSeen = false;
 
-    for await (const event of this.runtime.streamRunEvents({
+    for await (const event of this.authorizedRunEvents(input,{
       binding,
       canvasRunId: context.runId,
       externalRunRef: context.externalRunRef,

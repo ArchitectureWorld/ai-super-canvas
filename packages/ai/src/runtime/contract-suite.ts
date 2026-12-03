@@ -63,7 +63,10 @@ export const runtimeCapabilityKeys = [
   'perSessionMcpPolicy',
   'clientIdempotency',
   'exactlyOneTerminalEvent',
+  'snapshotExport',
   'snapshotRestore',
+  'sessionEnumeration',
+  'sessionRelease',
   'runtimeModelCatalog',
 ] as const satisfies readonly (keyof RuntimeCapabilities)[];
 
@@ -137,15 +140,15 @@ async function disposeHarness(harness: RuntimeContractHarness): Promise<void> {
 
 function verifyCapabilityShape(capabilities: RuntimeCapabilities): void {
   const actualKeys = Object.keys(capabilities).sort();
-  const expectedKeys = [...runtimeCapabilityKeys].sort();
+  const expectedKeys = runtimeCapabilityKeys.filter(key=>key!=='sessionRelease'||capabilities.sessionRelease!==undefined).sort();
   if (
     actualKeys.length !== expectedKeys.length
     || actualKeys.some((key, index) => key !== expectedKeys[index])
   ) {
-    throw new Error('Runtime capabilities must contain exactly the canonical 19 keys');
+    throw new Error('Runtime capabilities must contain the canonical capabilities with optional sessionRelease');
   }
   for (const capability of runtimeCapabilityKeys) {
-    if (!['native', 'adapter', 'unsupported'].includes(capabilities[capability])) {
+    if (!['native', 'adapter', 'unsupported'].includes(capabilities[capability]??'unsupported')) {
       throw new Error(`Runtime capability has invalid support: ${capability}`);
     }
   }
@@ -2115,6 +2118,24 @@ async function verifyExactlyOneTerminal(harness: RuntimeContractHarness): Promis
   expect(terminalEvents(events)).toHaveLength(1);
 }
 
+async function verifySnapshotExport(harness: RuntimeContractHarness): Promise<void> {
+  const session = await createSession(harness.adapter, 'snapshot-export');
+  const snapshot = await harness.adapter.exportSnapshot({
+    commandId: 'command-snapshot-export',
+    binding: contractBinding,
+    canvasSessionId: 'canvas-session-snapshot-export',
+    externalSessionRef: session.externalSessionRef,
+  });
+  expect(snapshot.format).toBeTruthy();
+  expect(snapshot.version).toBeTruthy();
+}
+
+async function verifySessionEnumeration(harness: RuntimeContractHarness): Promise<void> {
+  const session = await createSession(harness.adapter, 'session-enumeration');
+  expect((await harness.adapter.listSessions({ binding: contractBinding })).sessions)
+    .toContainEqual(session);
+}
+
 async function verifySnapshotRestore(harness: RuntimeContractHarness): Promise<void> {
   const source = await createSession(harness.adapter, 'snapshot-source');
   const run = await startRun(harness.adapter, source, 'snapshot-source');
@@ -2225,7 +2246,17 @@ async function verifyRuntimeModelCatalog(harness: RuntimeContractHarness): Promi
   }
 }
 
+async function verifySessionRelease(harness:RuntimeContractHarness):Promise<void>{
+ const a=await createSession(harness.adapter,'release-target');const b=await createSession(harness.adapter,'release-sibling');expect(harness.adapter.releaseSession).toBeTypeOf('function');
+ const command={binding:contractBinding,canvasSessionId:'canvas-session-release-target',externalSessionRef:a.externalSessionRef,commandId:'contract-release-target'};
+ expect(await harness.adapter.releaseSession!(command)).toEqual({outcome:'released',externalSessionRef:a.externalSessionRef});
+ expect(await harness.adapter.releaseSession!(command)).toEqual({outcome:'released',externalSessionRef:a.externalSessionRef});
+ await expectRuntimeFailure(harness.adapter.releaseSession!({...command,externalSessionRef:b.externalSessionRef,canvasSessionId:'canvas-session-release-sibling'}),'transcript_conflict',true);
+ expect(await harness.adapter.loadSession({binding:contractBinding,canvasSessionId:'canvas-session-release-sibling',externalSessionRef:b.externalSessionRef,commandId:'contract-load-sibling'})).toEqual(b);
+ await expectRuntimeFailure(harness.adapter.loadSession({...command,commandId:'contract-load-released'}),'session_not_found',true);
+}
 const capabilityTests: Record<keyof RuntimeCapabilities, CapabilityTest> = {
+  sessionRelease:verifySessionRelease,
   persistentSessions: verifyPersistentSessions,
   completedTurnPersistence: verifyCompletedTurnPersistence,
   inFlightResume: verifyInFlightResume,
@@ -2243,7 +2274,9 @@ const capabilityTests: Record<keyof RuntimeCapabilities, CapabilityTest> = {
   perSessionMcpPolicy: verifyPerSessionMcpPolicy,
   clientIdempotency: verifyClientIdempotency,
   exactlyOneTerminalEvent: verifyExactlyOneTerminal,
+  snapshotExport: verifySnapshotExport,
   snapshotRestore: verifySnapshotRestore,
+  sessionEnumeration: verifySessionEnumeration,
   runtimeModelCatalog: verifyRuntimeModelCatalog,
 };
 
@@ -2280,6 +2313,7 @@ async function verifyUnsupportedFork(
 }
 
 const unsupportedCapabilityTests: Record<keyof RuntimeCapabilities, CapabilityTest> = {
+  sessionRelease:async harness=>{if(!harness.adapter.releaseSession)return;const a=await createSession(harness.adapter,'unsupported-release');await expectCapabilityFailure(harness.adapter.releaseSession({binding:contractBinding,canvasSessionId:'canvas-session-unsupported-release',externalSessionRef:a.externalSessionRef,commandId:'unsupported-release-command'}),'sessionRelease');},
   persistentSessions: (harness) => verifyUnsupportedDeclaration(harness, 'persistentSessions'),
   completedTurnPersistence: (harness) => verifyUnsupportedDeclaration(harness, 'completedTurnPersistence'),
   inFlightResume: (harness) => verifyUnsupportedDeclaration(harness, 'inFlightResume'),
@@ -2379,11 +2413,16 @@ const unsupportedCapabilityTests: Record<keyof RuntimeCapabilities, CapabilityTe
   },
   clientIdempotency: verifyUnsupportedClientIdempotency,
   exactlyOneTerminalEvent: (harness) => verifyUnsupportedDeclaration(harness, 'exactlyOneTerminalEvent'),
+  snapshotExport: async (harness) => {
+    await expectCapabilityFailure(harness.adapter.exportSnapshot({
+      commandId: 'command-unsupported-export',
+      binding: contractBinding,
+      canvasSessionId: 'canvas-session-unsupported-export',
+      externalSessionRef: 'external-session-unsupported-export',
+    }), 'snapshotExport');
+  },
   snapshotRestore: async (harness) => {
     const model = await firstModel(harness.adapter);
-    const before = (await harness.adapter.listSessions({ binding: contractBinding })).sessions;
-    // The exact 19-key contract has no snapshotExport capability. snapshotRestore gates
-    // restoreSnapshot only; exportSnapshot may remain available for reconciliation.
     await expectCapabilityFailure(harness.adapter.restoreSnapshot({
       commandId: 'command-unsupported-snapshot',
       binding: contractBinding,
@@ -2393,7 +2432,12 @@ const unsupportedCapabilityTests: Record<keyof RuntimeCapabilities, CapabilityTe
       context: [],
       snapshot: { format: 'malformed', version: '0', payload: new Array(1) },
     }), 'snapshotRestore');
-    expect((await harness.adapter.listSessions({ binding: contractBinding })).sessions).toEqual(before);
+  },
+  sessionEnumeration: async (harness) => {
+    await expectCapabilityFailure(
+      harness.adapter.listSessions({ binding: contractBinding }),
+      'sessionEnumeration',
+    );
   },
   runtimeModelCatalog: async (harness) => {
     await expectCapabilityFailure(
@@ -2421,7 +2465,7 @@ export async function verifyClaimedCapabilities(
     const harness = await createHarness();
     registerHarness(harness);
     try {
-      const test = capabilities[capability] === 'unsupported'
+      const test = (capabilities[capability]??'unsupported') === 'unsupported'
         ? unsupportedCapabilityTests[capability]
         : capabilityTests[capability];
       await test(harness);

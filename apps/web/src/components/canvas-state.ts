@@ -11,6 +11,7 @@ export interface CanvasLayoutState {
   modelByNodeId: Record<string, string>;
   selectedNodeId: string | null;
   viewport: { x: number; y: number; zoom: number };
+  viewportSize?:{width:number;height:number};
 }
 
 export interface CanvasPanGesture {
@@ -112,7 +113,7 @@ export function zoomCanvas(
   delta: number,
   focalPoint?: Pick<CanvasPosition, 'x' | 'y'>,
 ): CanvasLayoutState {
-  const zoom = Math.max(0.55, Math.min(1.45, state.viewport.zoom + delta * 0.1));
+  const zoom = Math.max(0.05, Math.min(1.45, state.viewport.zoom + delta * 0.1));
   if (!focalPoint || zoom === state.viewport.zoom) {
     return { ...state, viewport: { ...state.viewport, zoom } };
   }
@@ -178,4 +179,14 @@ export function setCanvasNodeModel(
       [nodeId]: model,
     },
   };
+}
+
+/** Fit only the camera; node positions, model choices and selected content survive. */
+export function fitCanvasViewport(state:CanvasLayoutState,nodes:Array<{x:number;y:number;width:number;height:number}>,size:{width:number;height:number}):CanvasLayoutState{
+ if(!nodes.length||size.width<=0||size.height<=0)return state;
+ const padding=size.width<600?24:64;
+ const minX=Math.min(...nodes.map(n=>n.x)),minY=Math.min(...nodes.map(n=>n.y)),maxX=Math.max(...nodes.map(n=>n.x+n.width)),maxY=Math.max(...nodes.map(n=>n.y+n.height));
+ const width=Math.max(1,maxX-minX),height=Math.max(1,maxY-minY);
+ const zoom=Math.min(1,Math.max(0.05,Math.min((size.width-padding*2)/width,(size.height-padding*2)/height)));
+ return {...state,viewport:{zoom,x:(size.width-width*zoom)/2-minX*zoom,y:(size.height-height*zoom)/2-minY*zoom},viewportSize:{...size}};
 }

@@ -10,6 +10,10 @@ import {
   RunStateConflictError,
 } from '@ai-super-canvas/db';
 import { describe, expect, it, vi } from 'vitest';
+import {
+  FamilyAccountProjectionRequiredError,
+  FamilyActorContextError,
+} from '@/server/family-actor-context';
 
 import {
   HttpError,
@@ -248,6 +252,32 @@ describe('control-plane HTTP boundary', () => {
     });
     expectNoStore(response);
     expect(logger.error).toHaveBeenCalledExactlyOnceWith('control_plane_request_failed', { errorName: 'Error' });
+  });
+
+  it.each([
+    [new FamilyActorContextError(), 401, 'FAMILY_CONTEXT_INVALID', false],
+    [
+      new FamilyAccountProjectionRequiredError(),
+      503,
+      'FAMILY_ACCOUNT_PROJECTION_REQUIRED',
+      true,
+    ],
+  ] as const)('maps Family boundary failures to sanitized HTTP errors', async (
+    reason,
+    status,
+    code,
+    retryable,
+  ) => {
+    const response = errorResponse(reason);
+    expect(response.status).toBe(status);
+    expect(await responseBody(response)).toEqual({
+      error: {
+        code,
+        message: expect.not.stringContaining('actor-context'),
+        retryable,
+      },
+    });
+    expectNoStore(response);
   });
 
   it('uses the default logger without leaking the unexpected error', () => {

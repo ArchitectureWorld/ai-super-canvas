@@ -1,3 +1,5 @@
+import type * as RuntimeLifecycle from './runtime-lifecycle-types';
+import type * as RunLifecycle from './run-lifecycle-types';
 import type {
   ActorContext,
   CreateAnchoredSessionCommand,
@@ -6,6 +8,9 @@ import type {
 
 import type {
   PersistableRunEvent,
+  FamilyDispatchFacts,
+  FamilyInvocationCompletion,
+  FamilyInvocationRecovery,
   PrepareRunInput,
   PreparedRun,
   RunRuntimeContext,
@@ -31,6 +36,57 @@ export interface BootstrapLocalAlphaInput {
   defaultModelProviderKey?: string;
 }
 
+export interface FamilyAccountProjectionInput {
+  familyPersonRef: string;
+  familyRef: string;
+  personDisplayName: string;
+  familyDisplayName: string;
+  familyRole: 'owner' | 'adult' | 'child' | 'elder';
+  contextVersion: number;
+  familyStatus: 'active';
+}
+
+export interface FamilyAgentProjectionInput {
+  actor: ActorContext;
+  selectedAgentRef: string;
+  scope: {
+    serviceRef: string;
+    familyRef: string;
+    personRef: string;
+    assignmentVersion: number;
+    contextVersion: number;
+  };
+  agents: Array<{
+    agentRef: string;
+    displayName: string;
+    status: 'available' | 'unavailable' | 'disabled';
+    capabilities: readonly string[];
+    system: boolean;
+    observedAt: string;
+  }>;
+}
+
+export interface FamilyAgentSelectionProjectionInput
+  extends FamilyAgentProjectionInput {
+  commandId: string;
+  title: string;
+}
+
+export interface ProjectedFamilyAgentSelection {
+  workspaceId: string;
+  workflowId: string;
+  agentBindingId: string;
+}
+
+export interface PreparedFamilyRootSession {
+  workspaceId: string;
+  workflowId: string;
+  sessionId: string;
+  nodeId: string;
+  agentBindingId: string;
+  status: 'active';
+}
+
 export interface BootstrappedControlPlane {
   accountId: string;
   authSubject: string;
@@ -40,6 +96,74 @@ export interface BootstrappedControlPlane {
   workflowId: string;
   trunkRevisionId: string;
   defaultModelEntryId: string;
+}
+
+export interface EcosystemResourceRef {
+  schemaVersion: 'resource-ref/1.0';
+  system: 'family-ai' | 'super-canvas' | 'me-system';
+  kind: string;
+  id: string;
+  uri: string;
+}
+
+export interface EcosystemAssetRef {
+  schemaVersion: 'asset-ref/1.0';
+  asset: EcosystemResourceRef;
+  fileName: string;
+  mediaType: string;
+  sizeBytes: number;
+  sha256: string;
+  sensitivity: string;
+  retrievalMode: 'capability';
+}
+
+export interface PrepareFamilyWorkflowInput {
+  actor: ActorContext;
+  workspaceId: string;
+  agentBindingId: string;
+  principalUri: string;
+  sourceWork: EcosystemResourceRef;
+  title: string;
+  goal: string;
+  summary: string;
+  messageRefs: EcosystemResourceRef[];
+  assets: EcosystemAssetRef[];
+  sourceSequence: number;
+  idempotencyKey: string;
+}
+
+export interface PreparedFamilyWorkflow {
+  integrationId: string;
+  workflowId: string;
+  rootSessionCommandId: string;
+  rootSessionId: string | null;
+  status: 'prepared' | 'ready' | 'revoked';
+}
+
+export interface FamilyWorkflowSourceProjection {
+  sourceWork: EcosystemResourceRef;
+  sourceSequence: number;
+  goal: string;
+  summary: string;
+}
+
+export interface CreateSessionArtifactInput {
+  actor: ActorContext;
+  sessionId: string;
+  runId: string;
+  idempotencyKey: string;
+  fileName: string;
+  mediaType: string;
+  sensitivity: string;
+  content: string;
+}
+
+export interface StoredCanvasArtifact {
+  artifact: EcosystemResourceRef;
+  asset: EcosystemAssetRef;
+  sessionId: string;
+  runId: string;
+  createdAt: string;
 }
 
 export type OrchestrationPhase =
@@ -316,14 +440,86 @@ export interface SessionRuntimeContext {
 }
 
 export interface ControlPlaneRepository {
+  findLifecycleCommand(input:RuntimeLifecycle.LifecycleCommand):Promise<RuntimeLifecycle.PreparedLifecycle|null>;
+  getFamilySessionCompletedTurn(input:{actor:ActorContext;sessionId:string}):Promise<RuntimeLifecycle.FamilyNativeTurnEvidence>;
+  recordFamilyLifecycleEvidence(input:{actor:ActorContext;workflowId:string;operationId:string;sessionId:string;evidence:RuntimeLifecycle.FamilySessionControlEvidence}):Promise<void>;
+  getFamilySessionCheckpoint(input:{actor:ActorContext;sessionId:string}):Promise<RuntimeLifecycle.CheckpointEnvelope|null>;
+  getFamilySessionControlScope(input:{actor:ActorContext;sessionId:string}):Promise<RuntimeLifecycle.FamilySessionControlScope>;
+  previewLifecycle(input:RuntimeLifecycle.LifecycleCommand):Promise<Array<{sessionId:string;context:SessionRuntimeContext;configHash:string;runtimeRefId:string;historyDigest:string;transcriptVersion:number;transcript:RuntimeLifecycle.LifecycleStep['transcript']}>>;
+  prepareLifecycle(input:RuntimeLifecycle.LifecycleCommand):Promise<RuntimeLifecycle.PreparedLifecycle>;
+  getLifecycle(input:{actor:ActorContext;workflowId:string;operationId:string}):Promise<RuntimeLifecycle.PreparedLifecycle>;
+  claimLifecycleStep(input:{actor:ActorContext;workflowId:string;operationId:string;sessionId:string;from:string;to:string}):Promise<boolean>;
+  sealCheckpoint(input:{actor:ActorContext;workflowId:string;operationId:string;sessionId:string;envelope:RuntimeLifecycle.CheckpointEnvelope}):Promise<void>;
+  recordLifecycleResult(input:{actor:ActorContext;workflowId:string;operationId:string;sessionId:string;phase:string;result?:{externalSessionRef:string;runtimeVersion:string;historyDigest:string}}):Promise<void>;
+  finalizeLifecycle(input:{actor:ActorContext;workflowId:string;operationId:string}):Promise<RuntimeLifecycle.LifecycleStatus>;
+
+  getRunStatus(input:{actor:ActorContext;runId:string}):Promise<RunLifecycle.RunStatusRecord>;
+  claimRunCancellation(input:RunLifecycle.CancelRunCommand):Promise<RunLifecycle.CancelDispatch>;
+  finishRunCancellation(input:RunLifecycle.CancelRunCommand & {phase:'acknowledged'|'not_applied'|'unknown';outcome?:'accepted'|'already-terminal'}):Promise<void>;
+  listRequestedCancellations(input:{actor:ActorContext;runId:string}):Promise<Array<{actor:ActorContext;commandId:string}>>;
+  getRetryRunInput(input:{actor:ActorContext;runId:string}):Promise<{sessionId:string;content:string}>;
   bootstrapLocalAlpha(input: BootstrapLocalAlphaInput): Promise<BootstrappedControlPlane>;
   resolveActorContext(input: { authSubject: string }): Promise<ActorContext | null>;
+  resolveFamilyAccount(input: FamilyAccountProjectionInput): Promise<ActorContext>;
+  projectFamilyAgentSelection(
+    input: FamilyAgentProjectionInput,
+  ): Promise<ProjectedFamilyAgentSelection>;
+  prepareFamilyRootSession(
+    input: FamilyAgentSelectionProjectionInput,
+  ): Promise<PreparedFamilyRootSession>;
+  prepareFamilyWorkflow(
+    input: PrepareFamilyWorkflowInput,
+  ): Promise<PreparedFamilyWorkflow>;
+  completeFamilyWorkflow(input: {
+    actor: ActorContext;
+    integrationId: string;
+    sessionId: string;
+  }): Promise<PreparedFamilyWorkflow>;
+  createFamilyWorkflowRootSession(input: {
+    actor: ActorContext;
+    integrationId: string;
+  }): Promise<PreparedFamilyWorkflow>;
+  getFamilyWorkflowSource(input: {
+    actor: ActorContext;
+    sessionId: string;
+  }): Promise<FamilyWorkflowSourceProjection | null>;
+  revokeFamilyWorkflow(input: {
+    actor: ActorContext;
+    principalUri: string;
+    workflowId: string;
+  }): Promise<{ workflowId: string; status: 'revoked' }>;
+  createSessionArtifact(
+    input: CreateSessionArtifactInput,
+  ): Promise<StoredCanvasArtifact>;
   createRootSession(input: CreateRootSessionInput): Promise<CreatedSession>;
   prepareAnchoredSession(
     input: PrepareAnchoredSessionInput,
   ): Promise<PreparedAnchoredSession>;
   prepareFork(input: PrepareForkInput): Promise<PreparedFork>;
   prepareRun(input: PrepareRunInput): Promise<PreparedRun>;
+  beginFamilyDispatch(input: {
+    actor: ActorContext;
+    runId: string;
+    requestedAt: string;
+  }): Promise<FamilyDispatchFacts & {dispatchPermit: 'acquired' | 'observe'}>;
+  getFamilyRunControlFacts(input:{actor:ActorContext;runId:string}):Promise<FamilyDispatchFacts>;
+  getFamilyDispatchFacts(input: {
+    actor: ActorContext;
+    runId: string;
+  }): Promise<FamilyDispatchFacts>;
+  finalizeFamilyRun(input: {
+    actor: ActorContext;
+    runId: string;
+    completion: FamilyInvocationCompletion;
+  }): Promise<{ runId: string; status: 'succeeded' | 'failed' }>;
+  reconcileFamilyRun(input: {
+    actor: ActorContext;
+    runId: string;
+    recovery: FamilyInvocationRecovery;
+  }): Promise<{
+    runId: string;
+    state: 'reconciling' | 'failed' | 'result_unavailable';
+  }>;
   hydrateWorkflow(input: {
     actor: ActorContext;
     workflowId: string;
@@ -359,6 +555,7 @@ export interface ControlPlaneRepository {
   getRunRuntimeContext(input: {
     actor: ActorContext;
     runId: string;
+    write?: boolean;
   }): Promise<RunRuntimeContext>;
   loadSessionSnapshot(input: {
     actor: ActorContext;
@@ -390,13 +587,14 @@ export interface ControlPlaneRepository {
   getSessionRuntimeContext(input: {
     actor: ActorContext;
     sessionId: string;
+    write?: boolean;
   }): Promise<SessionRuntimeContext>;
   close(): Promise<void>;
 }
 
 export class CommandPayloadConflictError extends Error {
-  constructor(commandKey: string) {
-    super(`Command payload conflict for ${commandKey}`);
+  constructor(commandKey: string, reason?: string) {
+    super(`Command payload conflict for ${commandKey}${reason ? ': '+reason : ''}`);
     this.name = 'CommandPayloadConflictError';
   }
 }

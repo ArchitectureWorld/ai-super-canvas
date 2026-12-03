@@ -33,9 +33,11 @@ const tableNames = [
   'agents',
   'bootstrap_receipts',
   'branch_anchors',
+  'canvas_artifacts',
   'command_receipts',
   'context_refs',
   'domain_events',
+  'family_workflow_integrations',
   'messages',
   'model_catalog_entries',
   'run_events',
@@ -1581,7 +1583,7 @@ describe('S1 PostgreSQL schema invariants', () => {
     expect(columns).toEqual([
       {
         column_name: 'expected_history_digest',
-        is_nullable: 'NO',
+        is_nullable: 'YES',
       },
       {
         column_name: 'runtime_binding_snapshot',
@@ -1589,13 +1591,29 @@ describe('S1 PostgreSQL schema invariants', () => {
       },
       {
         column_name: 'runtime_session_external_ref',
-        is_nullable: 'NO',
+        is_nullable: 'YES',
       },
       {
         column_name: 'runtime_session_ref_id',
-        is_nullable: 'NO',
+        is_nullable: 'YES',
       },
     ]);
+
+    const runtimeRefPairChecks = await sql<{
+      conname: string;
+      definition: string;
+    }[]>`
+      SELECT conname, pg_get_constraintdef(oid) AS definition
+      FROM pg_constraint
+      WHERE conrelid = 'runs'::regclass
+        AND contype = 'c'
+        AND conname = 'runs_runtime_session_ref_pair'
+    `;
+    expect(runtimeRefPairChecks).toHaveLength(1);
+    expect(runtimeRefPairChecks[0]?.definition)
+      .toContain('runtime_session_ref_id');
+    expect(runtimeRefPairChecks[0]?.definition)
+      .toContain('runtime_session_external_ref');
 
     const foreignKeys = await sql<{ conname: string }[]>`
       SELECT conname

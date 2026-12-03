@@ -131,63 +131,27 @@ describe('transcript_version migration', () => {
       await migrate(drizzle(upgradeSql), {
         migrationsFolder: legacyMigrationsFolder,
       });
-
-      repository = createPostgresControlPlaneRepository(
-        temporaryDatabaseUrl.toString(),
-      );
-      const fixture = await repository.bootstrapLocalAlpha({
-        commandId: randomUUID(),
-        authSubject: `local:transcript-upgrade:${databaseName}`,
-        displayName: 'Transcript migration owner',
-        availableModels: [
-          {
-            providerKey: 'fake',
-            modelKey: 'deterministic-v1',
-            displayName: 'Deterministic v1',
-            capabilities: { streaming: true },
-          },
-        ],
-        defaultModelKey: 'deterministic-v1',
+      // Seed the actual 0007 schema directly; current authorization APIs only
+      // run after the real migration, so no future guard tables are fabricated.
+      const fixture={accountId:randomUUID(),agentId:randomUUID(),agentBindingId:randomUUID(),workspaceId:randomUUID(),workflowId:randomUUID(),modelId:randomUUID(),authSubject:`local:transcript-upgrade:${databaseName}`};
+      const actor={accountId:fixture.accountId,authSubject:fixture.authSubject};
+      await upgradeSql.begin(async tx=>{
+        await tx`INSERT INTO accounts(id,auth_subject,display_name) VALUES(${fixture.accountId},${fixture.authSubject},'Transcript migration owner')`;
+        await tx`INSERT INTO agents(id,owner_account_id,name,default_model_key) VALUES(${fixture.agentId},${fixture.accountId},'Historical Fake','deterministic-v1')`;
+        await tx`UPDATE accounts SET default_agent_id=${fixture.agentId} WHERE id=${fixture.accountId}`;
+        await tx`INSERT INTO agent_bindings(id,agent_id,runtime_kind,isolation_key,status,is_primary) VALUES(${fixture.agentBindingId},${fixture.agentId},'fake','historical-transcript-fixture','ready',true)`;
+        await tx`INSERT INTO workspaces(id,owner_account_id,name) VALUES(${fixture.workspaceId},${fixture.accountId},'Historical workspace')`;
+        await tx`INSERT INTO workspace_members(workspace_id,account_id,role) VALUES(${fixture.workspaceId},${fixture.accountId},'owner')`;
+        await tx`INSERT INTO workflows(id,workspace_id,title,created_by_account_id) VALUES(${fixture.workflowId},${fixture.workspaceId},'Historical workflow',${fixture.accountId})`;
+        await tx`INSERT INTO model_catalog_entries(id,runtime_kind,provider_key,model_key,display_name,availability,discovery_source,observed_at) VALUES(${fixture.modelId},'fake','fake','deterministic-v1','Historical deterministic','available','isolated-migration-fixture',now())`;
       });
-      const actor = {
-        accountId: fixture.accountId,
-        authSubject: fixture.authSubject,
-      };
-
-      const createSession = (title: string) =>
-        repository!.createRootSession({
-          actor,
-          commandId: randomUUID(),
-          workflowId: fixture.workflowId,
-          agentBindingId: fixture.agentBindingId,
-          title,
-        });
-      const legacySession = await createSession('Legacy transcript');
-      const emptySession = await createSession('Empty transcript');
-      const advancedSession = await createSession('Advanced transcript counter');
-
-      await repository.beginRuntimeDispatch({
-        actor,
-        commandReceiptId: legacySession.commandReceiptId,
-      });
-      const externalSessionRef = `fake-session:${legacySession.sessionId}`;
-      await repository.recordRuntimeResourceKnown({
-        actor,
-        commandReceiptId: legacySession.commandReceiptId,
-        externalResourceKind: 'session',
-        externalResourceRef: externalSessionRef,
-      });
-      await repository.attachRuntimeSession({
-        actor,
-        commandReceiptId: legacySession.commandReceiptId,
-        runtimeSession: {
-          externalSessionRef,
-          runtimeVersion: 'deterministic-v1',
-          replayStatus: 'complete',
-          historyDigest: 'sha256:legacy-transcript',
-          metadata: { fixture: 'transcript-version-upgrade' },
-        },
-      });
+      const createSession=async(title:string)=>{const sessionId=randomUUID();await upgradeSql!.begin(async tx=>{
+        await tx`INSERT INTO sessions(id,workflow_id,agent_binding_id,status,created_by_account_id) VALUES(${sessionId},${fixture.workflowId},${fixture.agentBindingId},'active',${fixture.accountId})`;
+        await tx`INSERT INTO session_nodes(id,workflow_id,session_id,title,node_kind,growth_state) VALUES(${randomUUID()},${fixture.workflowId},${sessionId},${title},'mainline','active')`;
+        await tx`INSERT INTO session_config_revisions(id,session_id,version,model_entry_id,tool_policy,context_policy,created_by_account_id) VALUES(${randomUUID()},${sessionId},1,${fixture.modelId},${JSON.stringify({allowedToolKeys:[],deniedToolKeys:[],approvalRequiredToolKeys:[]})}::jsonb,'{}'::jsonb,${fixture.accountId})`;
+      });return {sessionId};};
+      const legacySession=await createSession('Legacy transcript');const emptySession=await createSession('Empty transcript');const advancedSession=await createSession('Advanced transcript counter');
+      await upgradeSql`INSERT INTO session_runtime_refs(id,session_id,agent_binding_id,external_session_ref,runtime_version,is_primary,status,metadata) VALUES(${randomUUID()},${legacySession.sessionId},${fixture.agentBindingId},${`fake-session:${legacySession.sessionId}`},'deterministic-v1',true,'active',${JSON.stringify({historyDigest:'sha256:legacy-transcript',fixture:'transcript-version-upgrade'})}::jsonb)`;
 
       const appendLegacyMessage = async (
         sessionId: string,
@@ -241,6 +205,7 @@ describe('transcript_version migration', () => {
       });
 
       await migrate(drizzle(upgradeSql), { migrationsFolder });
+      repository=createPostgresControlPlaneRepository(temporaryDatabaseUrl.toString());
 
       expect(await loadCounters()).toEqual({
         [legacySession.sessionId]: 2,

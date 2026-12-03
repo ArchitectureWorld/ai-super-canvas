@@ -1,0 +1,38 @@
+{
+  "producer": "ArchitectureWorld/family-ai-platform",
+  "baseCommit": "04927875b1035ff2a15dffa95e98cce4c0e7cd32",
+  "uncommittedProducer": false,
+  "files": {
+    "integrations.ts": "dcd2f54933083f6e3d5be3054b5be1187919db8b9702fd76206a4247ee98c6b5",
+    "federation.ts": "009a13be734e70248b4af01941035b866bbb03b34af8b0ed451b593c464e037b",
+    "workAuthorization.ts": "79276fdba398e9f0145dbff849799750e698e6f7d5be1a3a5baf562290d0527b",
+    "processSource.ts": "bc18e0dd292d1af23053a31763646ed43f62e52f61a27901af6a4c75b148b4dd",
+    "processScan.ts": "51521fbf72316bf995c3cc9faf8191cc44f20baad4095c331758d9cb32b3cfd2",
+    "reviewCommand.ts": "fded5b189cb1cf990c06bcc00e0fd4837b5070421da8760800495870b6029504",
+    "graphSlice.ts": "0495126453bae89db39cc8c43724771c3fd5a716d63b89db036d346eafc49b47",
+    "chatWork.ts": "68e42c3b9f1d86e9a599ce2ba7b3e6ecf33e42d9c7039b4ef63697d1a7d1759c",
+    "personalChats.ts": "42ee87463a9d5cc7f2492e3814d0602f3b5f27711ba6e5f7b7c96aa483936079",
+    "projectOverview.ts": "b55e3a46ad387b25a62780527a5b1d8459c069da4a5ee33aa96afc03774b5719",
+    "projectTransfer.ts": "46332e8b71949cec206b5ecd95e8f1b38ae4bc82e6772f4d576688c2180185d8",
+    "codeSource.ts": "b2e990d59899c584569e6145dfaa83947fffa440ecd345ec416764e3a863fe90",
+    "documentSource.ts": "d741c38107e652e1efacbb35bcac89fc8a3596b9407a0775deb304447cd8e815",
+    "who.ts": "3e6c66643adc740fb9dddf51814b853930b3373a7c70c9238f37975a459eb7d7"
+  },
+  "generatedFiles": {
+    "integrations.js": "252a9b9aa6d1dd56951be766e163b5da4a259331c596159c250e5481c3dd5aff",
+    "federation.js": "2319ecad5b47fd438ef8ebde7454cf46408e8129b3a83d81fc0f653c74fa52dd",
+    "workAuthorization.js": "76322bea5e6dc3f419150aa37bf31c58a23e4ec823b4d295c9882784a2c73723",
+    "processSource.js": "f57ccfbb3c8eafe6412254ac9963be4a4c4f53b562aa38b5c9e51cc70a735963",
+    "processScan.js": "455beebbbf4da4e1eea8794762f8905a0445956cb78ccc24b15a6cda3d8f7e7a",
+    "reviewCommand.js": "edf2a87cabc090292b032e931debeec9d98aba959809b8d60c56639f03c1bd65",
+    "graphSlice.js": "51176ee80b423d9185bce66b69c8be3275b65f75f219c22f70bf2bc51dc7480f",
+    "chatWork.js": "a65ddf34973c794ce6e734ae119755749a20ccb28abcc440efebf6d417f84d52",
+    "personalChats.js": "8bfa15128c8d46dd922051c4cd57abd219f22bb2d7a60c79812c0705cfeb75d9",
+    "projectOverview.js": "c47e0d37f95a6d539265184fce0e96304b3b33d08e4772c44079d68e0fe07014",
+    "projectTransfer.js": "12ef6adc7209c9eca35c478526ec77de7be609317db26078ef5a3284cd1faedb",
+    "codeSource.js": "65167f285b52576b1f3ba7f6d8cc8a357ad7d9d6522ba8f43b5858bd0b728382",
+    "documentSource.js": "9fdf81c2a86e3596284880c859c7a17f8fbb10bf0d8ba264689b37572800ab54",
+    "who.js": "03698870eb51bcc9930970665ef282af8655b6b158e337e34ba1c265ff94ab36"
+  },
+  "compilerVersion": "6.0.3"
+}

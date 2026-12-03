@@ -1,0 +1,4 @@
+import {it,expect} from 'vitest';
+import {blocksAttachmentNavigation,blocksAttachmentLink} from './project-attachment-navigation';
+it('preserves mounted upload sessions by blocking close and trunk while allowing another session',()=>{expect(blocksAttachmentNavigation(true,'other-session',['selected','other-session'])).toBe(false);expect(blocksAttachmentNavigation(true,'trunk',['selected'])).toBe(true);expect(blocksAttachmentNavigation(true,null,['selected'])).toBe(true);expect(blocksAttachmentNavigation(false,null,[])).toBe(false);});
+it('blocks project route changes with attachment drafts while allowing authorized download links',()=>{expect(blocksAttachmentLink(true,'/?project=other')).toBe(true);expect(blocksAttachmentLink(true,'/api/workbench/attachments?workflowId=project&attachmentRef=attachment:test')).toBe(false);expect(blocksAttachmentLink(false,'/')).toBe(false);});

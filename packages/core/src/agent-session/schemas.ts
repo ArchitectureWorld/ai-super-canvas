@@ -1,4 +1,5 @@
 import { z, type RefinementCtx } from 'zod';
+import {RichDocumentSelectorSchema} from '../rich-document-anchor';
 
 export const CanvasIdSchema = z.string().uuid();
 
@@ -60,6 +61,9 @@ export const TextQuoteSelectorSchema = z
     }
   });
 
+export const TrunkAnchorSelectorSchema=z.union([TextQuoteSelectorSchema,RichDocumentSelectorSchema]);
+export type TrunkAnchorSelector=z.infer<typeof TrunkAnchorSelectorSchema>;
+
 const CommandBaseSchema = z.object({
   commandId: CanvasIdSchema,
   workflowId: CanvasIdSchema,
@@ -69,6 +73,8 @@ const CommandBaseSchema = z.object({
 
 const ForkMessageSessionCommandObjectSchema = CommandBaseSchema.extend({
   kind: z.literal('fork-message'),
+  expectedTranscriptVersion: z.number().int().nonnegative().optional(),
+  expectedSourceHash: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
   parentSessionId: CanvasIdSchema,
   atMessageId: CanvasIdSchema,
   agentBindingId: CanvasIdSchema.optional(),
@@ -85,7 +91,7 @@ const CreateAnchoredSessionCommandObjectSchema = CommandBaseSchema.extend({
   anchor: z.object({
     sourceKind: z.literal('trunk-revision'),
     sourceId: CanvasIdSchema,
-    selector: TextQuoteSelectorSchema,
+    selector: TrunkAnchorSelectorSchema,
   }),
 });
 

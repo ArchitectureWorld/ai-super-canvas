@@ -1,0 +1,102 @@
+/** A submission layer only. Original scene objects remain the picking/source proxies. */
+export type BatchRole='fact-body'|'fact-detail'|'fact-landmark'|'visual-container'|'fact-link';
+export interface BatchRegistration {role:BatchRole;sourceId:string;palette?:string;ownedMaterial:boolean}
+interface Attribute {array:Float32Array;count:number;itemSize:number;normalized:boolean;version:number;usage:number;needsUpdate:boolean;isInstancedBufferAttribute?:boolean;meshPerAttribute?:number;clone:()=>Attribute;clearUpdateRanges?:()=>void;addUpdateRange?:(start:number,count:number)=>void}
+interface Geometry {type:string;attributes:Record<string,Attribute>;getAttribute:(name:string)=>Attribute|undefined;getIndex:()=>{array:ArrayLike<number>;count:number}|null;setAttribute:(name:string,value:Attribute)=>Geometry;clone:()=>Geometry;dispose:()=>void;isInstancedBufferGeometry?:boolean;instanceCount?:number}
+interface RGB {r:number;g:number;b:number;setRGB:(r:number,g:number,b:number)=>unknown}
+interface Shader {vertexShader:string;fragmentShader:string}
+interface Material {type:string;visible:boolean;color:RGB;emissive:RGB;emissiveIntensity:number;transparent:boolean;opacity:number;depthWrite:boolean;wireframe:boolean;onBeforeCompile:(shader:Shader,renderer?:unknown)=>void;customProgramCacheKey:()=>string;clone:()=>Material;dispose:()=>void;[name:string]:unknown}
+interface Matrix {elements:ArrayLike<number>;identity:()=>unknown}
+interface Proxy {isMesh:boolean;id:number;name:string;geometry:Geometry;material:Material;matrix:Matrix;matrixWorld:Matrix;matrixAutoUpdate:boolean;matrixWorldAutoUpdate:boolean;frustumCulled:boolean;renderOrder:number;visible:boolean;userData:Record<string,unknown>;raycast:(...args:unknown[])=>void;clone:(recursive?:boolean)=>Proxy}
+interface Scene {onBeforeRender:(...args:unknown[])=>void;add:(mesh:Proxy)=>void;remove:(mesh:Proxy)=>void}
+interface Entry {proxy:Proxy;registration:BatchRegistration;sourceMaterial:Material;proxyMaterial:Material;sourceVisible:boolean;baseKey:string;depth:number}
+interface Group {mesh:Proxy;entries:Entry[];capacity:number;catalogKey:string;attributes:Record<string,Attribute>;paletteIds:string[]}
+const object=(value:unknown):value is Record<string,unknown>=>typeof value==='object'&&value!==null;
+const materialFields=['type','transparent','opacity','depthWrite','depthTest','wireframe','wireframeLinewidth','side','blending','blendSrc','blendDst','blendEquation','premultipliedAlpha','polygonOffset','polygonOffsetFactor','polygonOffsetUnits','colorWrite','toneMapped','fog','dithering'];
+const isArray=(value:unknown):value is ArrayLike<number>=>ArrayBuffer.isView(value)||Array.isArray(value);
+const validMatrix=(value:unknown):value is Matrix=>object(value)&&isArray(value.elements)&&value.elements.length===16&&Array.from(value.elements).every(Number.isFinite);
+function supported(value:unknown):value is Proxy {
+ if(!object(value)||value.isMesh!==true||typeof value.clone!=='function'||!validMatrix(value.matrixWorld)||!object(value.geometry)||!object(value.material))return false;
+ const geometry=value.geometry as unknown as Geometry,material=value.material as unknown as Material;
+ if(typeof geometry.clone!=='function'||typeof geometry.setAttribute!=='function'||typeof geometry.getAttribute!=='function'||typeof geometry.getIndex!=='function'||!geometry.getIndex())return false;
+ for(const name of ['position','normal']){const a=geometry.getAttribute(name);if(!a||!(a.array instanceof Float32Array)||a.itemSize!==3||typeof a.clone!=='function')return false;}
+ if(Object.keys(geometry.attributes).some(name=>!['position','normal','uv'].includes(name)))return false;
+ if(material.type!=='MeshLambertMaterial'||typeof material.clone!=='function'||typeof material.onBeforeCompile!=='function'||!material.color||!material.emissive||typeof material.color.setRGB!=='function'||typeof material.emissive.setRGB!=='function')return false;
+ return !['map','alphaMap','emissiveMap','envMap','lightMap','aoMap','normalMap','bumpMap','vertexColors','clippingPlanes','flatShading'].some(key=>Boolean(material[key]));
+}
+function hash(values:ArrayLike<number>){let result=2166136261;const bytes=ArrayBuffer.isView(values)?new Uint8Array(values.buffer,values.byteOffset,values.byteLength):new Uint8Array(new Float64Array(Array.from(values)).buffer);for(const value of bytes)result=Math.imul(result^value,16777619);return (result>>>0).toString(16);}
+function disposeOnce<T extends {dispose:()=>void}>(resource:T){const original=resource.dispose.bind(resource);let disposed=false;resource.dispose=()=>{if(disposed)return;disposed=true;original();};return resource;}
+const matrixNames=['batchMatrix0','batchMatrix1','batchMatrix2','batchMatrix3'];
+const shaderDeclarations=`attribute vec4 batchMatrix0;\nattribute vec4 batchMatrix1;\nattribute vec4 batchMatrix2;\nattribute vec4 batchMatrix3;\nattribute vec3 batchColor;\nattribute vec3 batchEmissive;\nvarying vec3 vBatchColor;\nvarying vec3 vBatchEmissive;\n`;
+/** No renderer constructors, borrowed mutations, global THREE, or vendor changes. */
+export class GraphRenderBatch {
+ private scene:Scene|null=null;private previous:Scene['onBeforeRender']|null=null;private hook:Scene['onBeforeRender']|null=null;
+ private entries=new Map<Proxy,Entry>();private groups=new Map<string,Group>();private signatures=new WeakMap<Geometry,{version:string;topology:string;full:string}>();private disabled=false;
+ failureReason:string|null=null;
+ constructor(value:unknown){if(!object(value)||typeof value.onBeforeRender!=='function'||typeof value.add!=='function'||typeof value.remove!=='function')return;this.scene=value as unknown as Scene;this.previous=this.scene.onBeforeRender;const scene=this.scene;this.hook=(...args:unknown[])=>{this.previous?.apply(scene,args);this.flush(args[0],args[2]);};this.scene.onBeforeRender=this.hook;}
+ private signature(geometry:Geometry){const position=geometry.getAttribute('position')!,normal=geometry.getAttribute('normal')!,index=geometry.getIndex()!,version=`${position.version}/${normal.version}/${(index as {version?:number}).version??0}`;let signature=this.signatures.get(geometry);if(signature?.version===version)return signature;const topology=`${position.count}/${normal.count}/${index.count}/${hash(index.array)}`;signature={version,topology,full:`${topology}/${hash(position.array)}/${hash(normal.array)}/${geometry.getAttribute('uv')?hash(geometry.getAttribute('uv')!.array):''}`};this.signatures.set(geometry,signature);return signature;}
+ register(value:unknown,registration:BatchRegistration){
+  if(!this.scene||this.disabled||!registration.sourceId||!supported(value))return false;
+  const old=this.entries.get(value);const material=old&&value.material===old.proxyMaterial?old.sourceMaterial:value.material;
+  const signature=this.signature(value.geometry);const baseKey=JSON.stringify([registration.role,registration.palette?signature.topology:signature.full,materialFields.map(key=>material[key]),value.renderOrder,registration.role==='visual-container'?registration.sourceId:null]);
+  if(old&&old.proxyMaterial===value.material&&old.baseKey===baseKey&&old.registration.sourceId===registration.sourceId&&old.registration.palette===registration.palette)return true;
+  this.unregister(value);
+  const proxyMaterial=registration.ownedMaterial?material:disposeOnce(material.clone());const entry:Entry={proxy:value,registration:{...registration},sourceMaterial:material,proxyMaterial,sourceVisible:material.visible,baseKey,depth:0};
+  if(!registration.ownedMaterial)value.material=proxyMaterial;this.entries.set(value,entry);return true;
+ }
+ unregister(value:unknown){const entry=this.entries.get(value as Proxy);if(!entry)return;entry.proxyMaterial.visible=entry.sourceVisible;if(!entry.registration.ownedMaterial){if(entry.proxy.material===entry.proxyMaterial)entry.proxy.material=entry.sourceMaterial;entry.proxyMaterial.dispose();}this.entries.delete(entry.proxy);}
+ private release(group:Group){group.mesh.geometry.instanceCount=0;for(const attribute of Object.values(group.attributes))attribute.array.fill(0);group.entries=[];group.mesh.material.onBeforeCompile=()=>{};group.mesh.material.customProgramCacheKey=()=>'';const metadata=group.mesh.userData.renderBatch as {instanceIds:string[];primitiveCount:number};metadata.instanceIds=[];metadata.primitiveCount=0;Object.assign(metadata,{active:false});this.scene?.remove(group.mesh);group.mesh.geometry.dispose();group.mesh.material.dispose();}
+ private fallback(reason:string){this.failureReason=reason;this.disabled=true;for(const entry of this.entries.values())entry.proxyMaterial.visible=entry.sourceVisible;for(const group of this.groups.values()){group.mesh.geometry.instanceCount=0;group.mesh.visible=false;Object.assign(group.mesh.userData.renderBatch as object,{fallbackReason:reason});const metadata=group.mesh.userData.renderBatch as {instanceIds:string[];primitiveCount:number};metadata.instanceIds=[];metadata.primitiveCount=0;Object.assign(metadata,{active:false});}}
+ private attribute(template:Attribute,capacity:number,itemSize:number){const attribute=template.clone();attribute.array=new Float32Array(capacity*itemSize);attribute.itemSize=itemSize;attribute.count=capacity;attribute.normalized=false;attribute.usage=35048;attribute.isInstancedBufferAttribute=true;attribute.meshPerAttribute=1;return attribute;}
+ private makeGroup(entries:Entry[],catalog:Entry[],capacity:number,key:string){
+  const palettes=new Map<string,Geometry>();for(const entry of catalog)palettes.set(entry.registration.palette??'',entry.proxy.geometry);const paletteIds=[...palettes.keys()].sort();if(paletteIds.length>3)throw new Error('BATCH_PALETTE_UNSUPPORTED');
+  const reference=palettes.get(paletteIds[0])!,referenceIndex=reference.getIndex()!.array;for(const palette of palettes.values()){const index=palette.getIndex()!.array;if(index.length!==referenceIndex.length||Array.from(index).some((value,i)=>value!==referenceIndex[i])||palette.getAttribute('position')!.count!==reference.getAttribute('position')!.count||palette.getAttribute('normal')!.count!==reference.getAttribute('normal')!.count)throw new Error('BATCH_TOPOLOGY_UNSUPPORTED');}
+  const source=entries[0].proxy;let ownedGeometry:Geometry|undefined,ownedMaterial:Material|undefined,attached:Proxy|undefined;
+  try{ownedGeometry=reference.clone();const geometry=disposeOnce(ownedGeometry);ownedMaterial=source.material.clone();const material=disposeOnce(ownedMaterial);const mesh=attached=source.clone(false);if(mesh===source)throw new Error('BATCH_CLONE_UNSUPPORTED');const template=geometry.getAttribute('position')!;
+  material.visible=true;material.color.setRGB(1,1,1);material.emissive.setRGB(1,1,1);material.emissiveIntensity=1;
+  const attributes:Record<string,Attribute>={};for(const name of matrixNames){attributes[name]=this.attribute(template,capacity,4);geometry.setAttribute(name,attributes[name]);}for(const name of ['batchColor','batchEmissive']){attributes[name]=this.attribute(template,capacity,3);geometry.setAttribute(name,attributes[name]);}
+  const usePalette=Boolean(entries[0].registration.palette);if(usePalette){attributes.batchShape=this.attribute(template,capacity,1);geometry.setAttribute('batchShape',attributes.batchShape);for(let i=1;i<=2;i++){const palette=palettes.get(paletteIds[i]??paletteIds[0])!;geometry.setAttribute(`batchPosition${i}`,palette.getAttribute('position')!.clone());geometry.setAttribute(`batchNormal${i}`,palette.getAttribute('normal')!.clone());}}
+  geometry.isInstancedBufferGeometry=true;geometry.instanceCount=0;
+  mesh.geometry=geometry;mesh.material=material;mesh.name=`render-batch:${entries[0].registration.role}:${this.groups.size}`;mesh.visible=true;mesh.frustumCulled=false;mesh.matrix.identity();mesh.matrixWorld.identity();mesh.matrixAutoUpdate=false;mesh.matrixWorldAutoUpdate=false;mesh.raycast=()=>{};
+  mesh.userData={renderBatch:{version:1,role:entries[0].registration.role,key,instanceIds:[] as string[],primitiveCount:0,active:false,fallbackReason:null,paletteIds:[...paletteIds]}};
+  const previousCompile=source.material.onBeforeCompile,previousKey=source.material.customProgramCacheKey;
+  material.customProgramCacheKey=()=>`${previousKey.call(source.material)}:a30-batch-v1:${usePalette}`;
+  material.onBeforeCompile=(shader,renderer)=>{previousCompile.call(material,shader,renderer);const vertex=shader.vertexShader,fragment=shader.fragmentShader;if(!vertex.includes('#include <begin_vertex>')||!vertex.includes('#include <beginnormal_vertex>')||!fragment.includes('vec4 diffuseColor = vec4( diffuse, opacity );')||!fragment.includes('vec3 totalEmissiveRadiance = emissive;')){this.fallback('BATCH_SHADER_UNSUPPORTED');return;}
+   const paletteDeclarations=usePalette?'attribute float batchShape;\nattribute vec3 batchPosition1;\nattribute vec3 batchPosition2;\nattribute vec3 batchNormal1;\nattribute vec3 batchNormal2;\n':'';
+   const normalPalette=usePalette?'if (batchShape > 1.5) objectNormal = batchNormal2; else if (batchShape > 0.5) objectNormal = batchNormal1;\n':'';
+   const positionPalette=usePalette?'if (batchShape > 1.5) transformed = batchPosition2; else if (batchShape > 0.5) transformed = batchPosition1;\n':'';
+   shader.vertexShader=shaderDeclarations+paletteDeclarations+vertex.replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>\nmat4 batchWorld = mat4(batchMatrix0, batchMatrix1, batchMatrix2, batchMatrix3);\n${normalPalette}mat3 batchNormal = mat3(batchWorld);\nobjectNormal /= max(vec3(dot(batchNormal[0], batchNormal[0]), dot(batchNormal[1], batchNormal[1]), dot(batchNormal[2], batchNormal[2])), vec3(1e-30));\nobjectNormal = batchNormal * objectNormal;`).replace('#include <begin_vertex>',`#include <begin_vertex>\n${positionPalette}transformed = (batchWorld * vec4(transformed, 1.0)).xyz;\nvBatchColor = batchColor;\nvBatchEmissive = batchEmissive;`);
+   shader.fragmentShader='varying vec3 vBatchColor;\nvarying vec3 vBatchEmissive;\n'+fragment.replace('vec4 diffuseColor = vec4( diffuse, opacity );','vec4 diffuseColor = vec4( diffuse * vBatchColor, opacity );').replace('vec3 totalEmissiveRadiance = emissive;','vec3 totalEmissiveRadiance = emissive * vBatchEmissive;');
+  };
+  const group:Group={mesh,entries:[],capacity,catalogKey:JSON.stringify(paletteIds.map(id=>[id,this.signature(palettes.get(id)!).full])),attributes,paletteIds};this.scene!.add(mesh);return group;
+  }catch(error){
+   // Until add succeeds, the normal group map does not own these resources.
+   // Remove even a partially attached clone, and attempt every owned cleanup.
+   if(attached&&attached!==source){if(attached.geometry===ownedGeometry)attached.geometry.instanceCount=0;const metadata=attached.userData.renderBatch as {instanceIds:string[];primitiveCount:number;active:boolean}|undefined;if(metadata){metadata.instanceIds=[];metadata.primitiveCount=0;metadata.active=false;}try{this.scene?.remove(attached);}catch{/* Continue releasing independently owned GPU resources. */}}
+   for(const resource of [ownedMaterial,ownedGeometry]){try{resource?.dispose();}catch{/* Preserve the creation failure while still attempting the other cleanup. */}}
+   throw error;
+  }
+ }
+ private flush(renderer:unknown,camera:unknown){
+  if(!this.scene)return;if(this.disabled){for(const group of this.groups.values())this.release(group);this.groups.clear();return;}
+  if(!this.entries.size){for(const group of this.groups.values()){group.mesh.geometry.instanceCount=0;const metadata=group.mesh.userData.renderBatch as {instanceIds:string[];primitiveCount:number};metadata.instanceIds=[];metadata.primitiveCount=0;Object.assign(metadata,{active:false});}return;}
+  if(!object(renderer)||!object(renderer.capabilities)||typeof renderer.capabilities.maxAttributes!=='number'||renderer.capabilities.maxAttributes<14||!object(camera)||!validMatrix(camera.matrixWorldInverse)){this.fallback('BATCH_CAPABILITY_UNSUPPORTED');return;}
+  try{
+   const inverse=camera.matrixWorldInverse.elements,live=[...this.entries.values()].filter(entry=>entry.proxy.visible&&entry.sourceVisible);
+   const catalogs=new Map<string,Entry[]>();for(const entry of live){const entries=catalogs.get(entry.baseKey)??[];entries.push(entry);catalogs.set(entry.baseKey,entries);const matrix=entry.proxy.matrixWorld.elements;entry.depth=inverse[2]*matrix[12]+inverse[6]*matrix[13]+inverse[10]*matrix[14]+inverse[14];}
+   const transparent=live.filter(entry=>entry.proxyMaterial.transparent).sort((a,b)=>a.proxy.renderOrder-b.proxy.renderOrder||a.depth-b.depth||a.proxy.id-b.proxy.id);
+   const detailKeys=new Set(transparent.filter(entry=>entry.registration.role==='fact-detail').map(entry=>entry.baseKey));
+   const transparentSupported=detailKeys.size<=1&&transparent.every(entry=>entry.registration.role==='fact-detail'||entry.registration.role==='visual-container');
+   const plans=new Map<string,{entries:Entry[];order:number}>();const append=(key:string,entry:Entry,order:number)=>{const plan=plans.get(key)??{entries:[],order};plan.entries.push(entry);plans.set(key,plan);};
+   for(const entry of live.filter(entry=>!entry.proxyMaterial.transparent))append(entry.baseKey,entry,entry.proxy.renderOrder);
+   if(transparentSupported){let band=0,rank=0,order:number|undefined;for(const entry of transparent){if(order!==entry.proxy.renderOrder){order=entry.proxy.renderOrder;band=0;rank=0;}if(entry.registration.role==='visual-container'){append(`${entry.baseKey}:container`,entry,order+rank*.0001);band++;rank++;}else{const key=`${entry.baseKey}:band:${band}`,fresh=!plans.has(key);append(key,entry,order+rank*.0001);if(fresh)rank++;}}}
+   const handled=new Set<Entry>();for(const [key,plan] of plans){const catalog=catalogs.get(plan.entries[0].baseKey)!,palettes=new Map<string,Geometry>();for(const entry of catalog)palettes.set(entry.registration.palette??'',entry.proxy.geometry);const catalogKey=JSON.stringify([...palettes.keys()].sort().map(id=>[id,this.signature(palettes.get(id)!).full]));let group=this.groups.get(key);const capacity=2**Math.ceil(Math.log2(Math.max(1,catalog.length)));if(group&&(group.capacity<catalog.length||group.catalogKey!==catalogKey)){this.release(group);this.groups.delete(key);group=undefined;}if(!group){group=this.makeGroup(plan.entries,catalog,capacity,key);this.groups.set(key,group);}group.entries=plan.entries;group.mesh.renderOrder=plan.order;
+    for(const [index,entry] of plan.entries.entries()){const matrix=entry.proxy.matrixWorld.elements;for(let column=0;column<4;column++)for(let row=0;row<4;row++)group.attributes[matrixNames[column]].array[index*4+row]=matrix[column*4+row];const material=entry.proxyMaterial;const color=group.attributes.batchColor.array,emissive=group.attributes.batchEmissive.array,offset=index*3;color[offset]=material.color.r;color[offset+1]=material.color.g;color[offset+2]=material.color.b;emissive[offset]=material.emissive.r*material.emissiveIntensity;emissive[offset+1]=material.emissive.g*material.emissiveIntensity;emissive[offset+2]=material.emissive.b*material.emissiveIntensity;if(group.attributes.batchShape)group.attributes.batchShape.array[index]=group.paletteIds.indexOf(entry.registration.palette??'');handled.add(entry);}
+    for(const attribute of Object.values(group.attributes)){attribute.clearUpdateRanges?.();attribute.addUpdateRange?.(0,plan.entries.length*attribute.itemSize);attribute.needsUpdate=true;}group.mesh.geometry.instanceCount=plan.entries.length;const metadata=group.mesh.userData.renderBatch as {instanceIds:string[];primitiveCount:number};metadata.instanceIds=plan.entries.map(entry=>entry.registration.sourceId);metadata.primitiveCount=plan.entries.length;Object.assign(metadata,{active:true,fallbackReason:null});
+   }
+   for(const [key,group] of this.groups){if(!plans.has(key)){group.mesh.geometry.instanceCount=0;const metadata=group.mesh.userData.renderBatch as {instanceIds:string[];primitiveCount:number};metadata.instanceIds=[];metadata.primitiveCount=0;Object.assign(metadata,{active:false});}}
+   for(const entry of this.entries.values())entry.proxyMaterial.visible=handled.has(entry)?false:entry.sourceVisible;
+  }catch{this.fallback('BATCH_PUBLIC_OBJECT_UNSUPPORTED');}
+ }
+ dispose(){for(const entry of [...this.entries.values()])this.unregister(entry.proxy);for(const group of this.groups.values())this.release(group);this.groups.clear();if(this.scene?.onBeforeRender===this.hook)this.scene.onBeforeRender=this.previous!;this.scene=null;this.previous=null;this.hook=null;}
+}

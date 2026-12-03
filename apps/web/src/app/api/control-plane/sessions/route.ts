@@ -1,24 +1,11 @@
-import {
-  getControlPlane,
-  getLocalActorContext,
-} from '@/server/control-plane';
-
-import { errorResponse } from '../http';
-import { makeCreateSessionHandler } from '../handlers';
+import { legacyControlPlaneMutationNotFound } from '../legacy-mutation';
 
 export const runtime = 'nodejs';
 
 export async function POST(request: Request): Promise<Response> {
-  try {
-    const [controlPlane, actor] = await Promise.all([
-      getControlPlane(),
-      getLocalActorContext(),
-    ]);
-    return makeCreateSessionHandler({
-      service: controlPlane.service,
-      actor,
-    })(request);
-  } catch (reason) {
-    return errorResponse(reason);
+  if (process.env.NODE_ENV !== 'test') {
+    return legacyControlPlaneMutationNotFound();
   }
+  const { postSessionForTest } = await import('./test-only-handler');
+  return postSessionForTest(request);
 }

@@ -102,6 +102,29 @@ function createHarness(events: RuntimeEvent[]) {
 }
 
 describe('RunEventPump', () => {
+  it('ignores a synchronous Family Run before stream or reconciliation writes', async () => {
+    const harness = createHarness(terminalEvents());
+    harness.repository.getRunRuntimeContext.mockResolvedValueOnce({
+      ...context,
+      binding: {
+        ...context.binding,
+        runtimeKind: 'family-federation',
+        isolationKey: 'family-agent:agent:family-run',
+      },
+      externalSessionRef: null,
+      externalRunRef: null,
+    });
+
+    expect(harness.pump.start({ actor, runId: context.runId })).toBe('started');
+    await harness.pump.waitForIdle(context.runId);
+
+    expect(harness.runtime.streamRunEvents).not.toHaveBeenCalled();
+    expect(harness.runtime.loadSession).not.toHaveBeenCalled();
+    expect(harness.repository.ingestRuntimeEvent).not.toHaveBeenCalled();
+    expect(harness.repository.syncRuntimeSessionHistory).not.toHaveBeenCalled();
+    expect(harness.repository.markRunReconciling).not.toHaveBeenCalled();
+  });
+
   it('opens one Runtime stream and persists one terminal sequence', async () => {
     const harness = createHarness(terminalEvents());
 

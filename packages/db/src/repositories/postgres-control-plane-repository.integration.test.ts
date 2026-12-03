@@ -1,7 +1,13 @@
+import { createHash, randomUUID } from 'node:crypto';
+
 import postgres from 'postgres';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { PersistableRunEvent } from './control-plane-run-types';
+import {
+  AuthorizationError,
+  CommandPayloadConflictError,
+} from './control-plane-repository';
 import { createPostgresControlPlaneRepository } from './postgres-control-plane-repository';
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -54,6 +60,1186 @@ describe('PostgresControlPlaneRepository', () => {
       },
     };
   }
+
+  const familyProjection = (overrides: Partial<{
+    familyPersonRef: string;
+    familyRef: string;
+    personDisplayName: string;
+    familyDisplayName: string;
+    familyRole: 'owner' | 'adult' | 'child' | 'elder';
+    contextVersion: number;
+    familyStatus: 'active';
+  }> = {}) => ({
+    familyPersonRef: 'person:family-repository-one',
+    familyRef: 'family:family-repository',
+    personDisplayName: '家庭成员一',
+    familyDisplayName: 'Repository 家庭',
+    familyRole: 'owner' as const,
+    contextVersion: 1,
+    familyStatus: 'active' as const,
+    ...overrides,
+  });
+
+  const familyAgentSelection = (
+    actor: { accountId: string; authSubject: string },
+    overrides: Partial<{
+      commandId: string;
+      selectedAgentRef: string;
+      title: string;
+      serviceRef: string;
+      familyRef: string;
+      personRef: string;
+      assignmentVersion: number;
+      contextVersion: number;
+      agents: Array<{
+        agentRef: string;
+        displayName: string;
+        status: 'available' | 'unavailable' | 'disabled';
+        capabilities: readonly string[];
+        system: boolean;
+        observedAt: string;
+      }>;
+    }> = {},
+  ) => ({
+    actor,
+    commandId: '21212121-2121-4121-8121-212121212121',
+    selectedAgentRef: 'agent:family-beta',
+    title: 'Family root Session',
+    scope: {
+      serviceRef: 'service:canvas',
+      familyRef: 'family:family-repository',
+      personRef: actor.authSubject.replace('family-person:', ''),
+      assignmentVersion: 5,
+      contextVersion: 1,
+      ...Object.fromEntries(Object.entries({
+        serviceRef: overrides.serviceRef,
+        familyRef: overrides.familyRef,
+        personRef: overrides.personRef,
+        assignmentVersion: overrides.assignmentVersion,
+        contextVersion: overrides.contextVersion,
+      }).filter(([, value]) => value !== undefined)),
+    },
+    agents: overrides.agents ?? [
+      {
+        agentRef: 'agent:family-alpha',
+        displayName: 'Alpha',
+        status: 'unavailable' as const,
+        capabilities: ['chat'],
+        system: false,
+        observedAt: '2026-08-29T01:00:00.000Z',
+      },
+      {
+        agentRef: 'agent:family-beta',
+        displayName: 'Beta',
+        status: 'available' as const,
+        capabilities: ['chat', 'canvas'],
+        system: false,
+        observedAt: '2026-08-29T01:00:00.000Z',
+      },
+    ],
+    ...(overrides.commandId === undefined ? {} : { commandId: overrides.commandId }),
+    ...(overrides.selectedAgentRef === undefined
+      ? {}
+      : { selectedAgentRef: overrides.selectedAgentRef }),
+    ...(overrides.title === undefined ? {} : { title: overrides.title }),
+  });
+
+  const familyAgentProjection = (
+    actor: { accountId: string; authSubject: string },
+  ) => {
+    const selection = familyAgentSelection(actor);
+    return {
+      actor: selection.actor,
+      selectedAgentRef: selection.selectedAgentRef,
+      scope: selection.scope,
+      agents: selection.agents,
+    };
+  };
+
+  it('serializes Family Account creation and applies only monotonic exact projections', async () => {
+    const input = familyProjection();
+    const [first, concurrent] = await Promise.all([
+      repository.resolveFamilyAccount(input),
+      repository.resolveFamilyAccount({ ...input }),
+    ]);
+    expect(concurrent).toEqual(first);
+    expect(first.authSubject).toBe(`family-person:${input.familyPersonRef}`);
+    expect(await repository.resolveFamilyAccount({ ...input })).toEqual(first);
+    await expect(repository.resolveFamilyAccount({
+      ...input,
+      personDisplayName: '同版本伪造姓名',
+    })).rejects.toBeInstanceOf(AuthorizationError);
+    await expect(repository.resolveFamilyAccount({
+      ...input,
+      contextVersion: 0,
+    })).rejects.toBeInstanceOf(AuthorizationError);
+    await expect(repository.resolveFamilyAccount({
+      ...input,
+      familyRef: 'family:other-family',
+      contextVersion: 2,
+    })).rejects.toBeInstanceOf(AuthorizationError);
+
+    const updated = await repository.resolveFamilyAccount({
+      ...input,
+      personDisplayName: '家庭成员新名',
+      familyDisplayName: 'Repository 新家庭',
+      familyRole: 'adult',
+      contextVersion: 2,
+    });
+    expect(updated).toEqual(first);
+    await expect(repository.resolveFamilyAccount({
+      ...input,
+      contextVersion: 1,
+    })).rejects.toBeInstanceOf(AuthorizationError);
+    const rows = await sql<{
+      count: number;
+      display_name: string;
+      family_display_name: string;
+      family_role: string;
+      family_context_version: number;
+    }[]>`
+      SELECT count(*) OVER()::integer AS count, display_name,
+        family_display_name, family_role,
+        family_context_version::integer AS family_context_version
+      FROM accounts WHERE family_person_ref = ${input.familyPersonRef}
+    `;
+    expect(rows[0]).toEqual({
+      count: 1,
+      display_name: '家庭成员新名',
+      family_display_name: 'Repository 新家庭',
+      family_role: 'adult',
+      family_context_version: 2,
+    });
+  });
+
+  it('never claims a legacy Account through its compatibility auth subject', async () => {
+    const input = familyProjection({ familyPersonRef: 'person:legacy-collision' });
+    await sql`
+      INSERT INTO accounts(id, auth_subject, display_name)
+      VALUES(
+        '10101010-1010-4010-8010-101010101010',
+        ${`family-person:${input.familyPersonRef}`},
+        'Legacy archive Account'
+      )
+    `;
+    await expect(repository.resolveFamilyAccount(input)).rejects
+      .toBeInstanceOf(AuthorizationError);
+    const [legacy] = await sql<{ family_person_ref: string | null }[]>`
+      SELECT family_person_ref FROM accounts
+      WHERE id = '10101010-1010-4010-8010-101010101010'
+    `;
+    expect(legacy?.family_person_ref).toBeNull();
+  });
+
+  it('rejects a second Family Person from another Account Workflow', async () => {
+    const owner = await bootstrapFixture();
+    const other = await repository.resolveFamilyAccount(familyProjection({
+      familyPersonRef: 'person:family-repository-two',
+      personDisplayName: '家庭成员二',
+      familyRole: 'adult',
+    }));
+    await expect(repository.createRootSession({
+      actor: other,
+      commandId: '30303030-3030-4030-8030-303030303030',
+      workflowId: owner.workflowId,
+      agentBindingId: owner.agentBindingId,
+      title: 'Cross Person attempt',
+    })).rejects.toBeInstanceOf(AuthorizationError);
+  });
+
+  it('projects one concurrent Family selection without creating Session or receipt', async () => {
+    const actor = await repository.resolveFamilyAccount(familyProjection());
+    const projection = familyAgentProjection(actor);
+    const [first, replay] = await Promise.all([
+      repository.projectFamilyAgentSelection(projection),
+      repository.projectFamilyAgentSelection(structuredClone(projection)),
+    ]);
+    expect(replay).toEqual(first);
+    expect(await sql`
+      SELECT
+        (SELECT count(*)::integer FROM family_canvas_spaces) AS spaces,
+        (SELECT count(*)::integer FROM sessions) AS sessions,
+        (SELECT count(*)::integer FROM command_receipts) AS receipts,
+        (SELECT count(*)::integer FROM agent_access_grants
+          WHERE source = 'family' AND revoked_at IS NULL) AS grants
+    `).toEqual([{ spaces: 1, sessions: 0, receipts: 0, grants: 2 }]);
+  });
+
+  it('replaces projection grants without a Session and rolls back unavailable selection', async () => {
+    const actor = await repository.resolveFamilyAccount(familyProjection());
+    const first = familyAgentProjection(actor);
+    await repository.projectFamilyAgentSelection(first);
+    await repository.projectFamilyAgentSelection({
+      ...first,
+      agents: [first.agents[1]!],
+    });
+    const before = await sql`
+      SELECT
+        (SELECT count(*)::integer FROM agent_access_grants
+          WHERE source = 'family' AND revoked_at IS NULL) AS active,
+        (SELECT count(*)::integer FROM sessions) AS sessions
+    `;
+    await expect(repository.projectFamilyAgentSelection({
+      ...first,
+      selectedAgentRef: 'agent:family-alpha',
+      agents: [{ ...first.agents[0]!, status: 'unavailable' as const }],
+    })).rejects.toBeInstanceOf(AuthorizationError);
+    expect(await sql`
+      SELECT
+        (SELECT count(*)::integer FROM agent_access_grants
+          WHERE source = 'family' AND revoked_at IS NULL) AS active,
+        (SELECT count(*)::integer FROM sessions) AS sessions
+    `).toEqual(before);
+  });
+
+  it('projects the explicit live Agent and converges one global Family binding', async () => {
+    const firstActor = await repository.resolveFamilyAccount(familyProjection());
+    const secondActor = await repository.resolveFamilyAccount(familyProjection({
+      familyPersonRef: 'person:family-repository-two',
+      personDisplayName: '家庭成员二',
+      familyRole: 'adult',
+    }));
+    const firstInput = familyAgentSelection(firstActor);
+    const secondInput = familyAgentSelection(secondActor, {
+      commandId: '22222222-2222-4222-8222-222222222223',
+      personRef: 'person:family-repository-two',
+    });
+    const [first, second] = await Promise.all([
+      repository.prepareFamilyRootSession(firstInput),
+      repository.prepareFamilyRootSession(secondInput),
+    ]);
+
+    expect(first.status).toBe('active');
+    expect(second.status).toBe('active');
+    expect(first.agentBindingId).toBe(second.agentBindingId);
+    expect(await repository.prepareFamilyRootSession({ ...firstInput })).toEqual(first);
+    const rows = await sql<{
+      agent_count: number;
+      binding_count: number;
+      grant_count: number;
+      null_grantors: number;
+      selected_ref: string;
+      session_status: string;
+      family_state: string;
+      runtime_ref_count: number;
+      default_agent_id: string | null;
+    }[]>`
+      SELECT
+        (SELECT count(*)::integer FROM agents WHERE authority = 'family') AS agent_count,
+        (SELECT count(*)::integer FROM agent_bindings
+          WHERE runtime_kind = 'family-federation'
+            AND external_agent_ref = 'agent:family-beta') AS binding_count,
+        (SELECT count(*)::integer FROM agent_access_grants
+          WHERE source = 'family' AND revoked_at IS NULL) AS grant_count,
+        (SELECT count(*)::integer FROM agent_access_grants
+          WHERE source = 'family' AND granted_by_account_id IS NULL) AS null_grantors,
+        binding.external_agent_ref AS selected_ref,
+        session.status::text AS session_status,
+        family_session.state::text AS family_state,
+        (SELECT count(*)::integer FROM session_runtime_refs runtime_ref
+          WHERE runtime_ref.session_id = session.id) AS runtime_ref_count,
+        account.default_agent_id
+      FROM sessions session
+      JOIN agent_bindings binding ON binding.id = session.agent_binding_id
+      JOIN family_runtime_sessions family_session ON family_session.session_id = session.id
+      JOIN accounts account ON account.id = family_session.account_id
+      WHERE session.id = ${first.sessionId}
+    `;
+    expect(rows[0]).toMatchObject({
+      agent_count: 2,
+      binding_count: 1,
+      grant_count: 4,
+      null_grantors: 4,
+      selected_ref: 'agent:family-beta',
+      session_status: 'active',
+      family_state: 'unbound',
+      runtime_ref_count: 0,
+      default_agent_id: null,
+    });
+  });
+
+  it('replays a Family root before dynamic Agent drift and keeps receipts stable', async () => {
+    const actor = await repository.resolveFamilyAccount(familyProjection());
+    const input = familyAgentSelection(actor);
+    const first = await repository.prepareFamilyRootSession(input);
+    const driftedAgents = [{
+      agentRef: 'agent:family-beta',
+      displayName: 'Beta renamed after completion',
+      status: 'unavailable' as const,
+      capabilities: ['chat', 'canvas', 'later-capability'],
+      system: false,
+      observedAt: '2026-08-29T01:30:00.000Z',
+    }];
+
+    await expect(repository.prepareFamilyRootSession({
+      ...input,
+      agents: driftedAgents,
+    })).resolves.toEqual(first);
+    await expect(repository.prepareFamilyRootSession({
+      ...input,
+      commandId: '22222222-2222-4222-8222-222222222224',
+      agents: driftedAgents,
+    })).rejects.toBeInstanceOf(AuthorizationError);
+
+    const [receipt] = await sql<{ payload_canonical: string }[]>`
+      SELECT payload_canonical FROM command_receipts
+      WHERE account_id = ${actor.accountId}
+        AND command_key = ${input.commandId}
+        AND command_type = 'prepare-family-root-session'
+    `;
+    expect(JSON.parse(receipt?.payload_canonical ?? '')).toEqual({
+      commandId: input.commandId,
+      selectedAgentRef: input.selectedAgentRef,
+      title: input.title,
+      scope: input.scope,
+    });
+    expect(receipt?.payload_canonical).not.toMatch(
+      /agents|observedAt|capabilities|status|displayName/,
+    );
+    expect(await sql`
+      SELECT count(*)::integer AS count FROM sessions
+      WHERE created_by_account_id = ${actor.accountId}
+    `).toEqual([{ count: 1 }]);
+  });
+
+  it('replaces same-version descriptors and grants while rejecting stale or forged scope', async () => {
+    const actor = await repository.resolveFamilyAccount(familyProjection());
+    await repository.prepareFamilyRootSession(familyAgentSelection(actor));
+    const replacement = familyAgentSelection(actor, {
+      commandId: '23232323-2323-4323-8323-232323232323',
+      agents: [{
+        agentRef: 'agent:family-beta',
+        displayName: 'Beta renamed',
+        status: 'available',
+        capabilities: ['chat', 'canvas', 'vision'],
+        system: false,
+        observedAt: '2026-08-29T01:01:00.000Z',
+      }],
+    });
+    await repository.prepareFamilyRootSession(replacement);
+    const grants = await sql<{
+      external_agent_ref: string;
+      revoked_at: Date | null;
+      name: string;
+      capabilities: string[];
+    }[]>`
+      SELECT binding.external_agent_ref, access_grant.revoked_at, agent.name,
+        binding.capabilities
+      FROM agent_access_grants access_grant
+      JOIN agent_bindings binding ON binding.agent_id = access_grant.agent_id
+      JOIN agents agent ON agent.id = access_grant.agent_id
+      WHERE access_grant.account_id = ${actor.accountId}
+        AND access_grant.source = 'family'
+      ORDER BY binding.external_agent_ref, access_grant.created_at
+    `;
+    expect(grants).toEqual([
+      expect.objectContaining({ external_agent_ref: 'agent:family-alpha' }),
+      expect.objectContaining({
+        external_agent_ref: 'agent:family-beta',
+        revoked_at: null,
+        name: 'Beta renamed',
+        capabilities: ['chat', 'canvas', 'vision'],
+      }),
+    ]);
+    expect(grants[0]?.revoked_at).not.toBeNull();
+
+    await expect(repository.prepareFamilyRootSession(familyAgentSelection(actor, {
+      commandId: '24242424-2424-4424-8424-242424242424',
+      assignmentVersion: 4,
+    }))).rejects.toBeInstanceOf(AuthorizationError);
+    await expect(repository.prepareFamilyRootSession(familyAgentSelection(actor, {
+      commandId: '25252525-2525-4525-8525-252525252525',
+      familyRef: 'family:forged',
+    }))).rejects.toBeInstanceOf(AuthorizationError);
+    await expect(repository.prepareFamilyRootSession(familyAgentSelection(actor, {
+      commandId: '26262626-2626-4626-8626-262626262626',
+      personRef: 'person:forged',
+    }))).rejects.toBeInstanceOf(AuthorizationError);
+  });
+
+  it('rolls back the entire Family projection when exact selection is unavailable', async () => {
+    const actor = await repository.resolveFamilyAccount(familyProjection());
+    await expect(repository.prepareFamilyRootSession(familyAgentSelection(actor, {
+      selectedAgentRef: 'agent:family-alpha',
+    }))).rejects.toBeInstanceOf(AuthorizationError);
+    expect(await sql`
+      SELECT
+        (SELECT count(*)::integer FROM family_canvas_spaces) AS spaces,
+        (SELECT count(*)::integer FROM agents WHERE authority = 'family') AS agents,
+        (SELECT count(*)::integer FROM agent_access_grants WHERE source = 'family') AS grants
+    `).toEqual([{ spaces: 0, agents: 0, grants: 0 }]);
+  });
+
+  it('creates exactly one idempotent Family Workflow root without Runtime lineage', async () => {
+    const actor = await repository.resolveFamilyAccount(familyProjection());
+    const selection = familyAgentProjection(actor);
+    const projected = await repository.projectFamilyAgentSelection(selection);
+    const prepared = await repository.prepareFamilyWorkflow({
+      actor,
+      workspaceId: projected.workspaceId,
+      agentBindingId: projected.agentBindingId,
+      principalUri: `ai://family-ai/person/${selection.scope.personRef}`,
+      sourceWork: {
+        schemaVersion: 'resource-ref/1.0',
+        system: 'family-ai',
+        kind: 'work',
+        id: 'work:family-root',
+        uri: 'ai://family-ai/work/work:family-root',
+      },
+      title: 'Family Work',
+      goal: 'Test Family root',
+      summary: 'No Runtime creation.',
+      messageRefs: [],
+      assets: [],
+      sourceSequence: 1,
+      idempotencyKey: 'family-root-work-1',
+    });
+    const first = await repository.createFamilyWorkflowRootSession({
+      actor,
+      integrationId: prepared.integrationId,
+    });
+    await expect(repository.createFamilyWorkflowRootSession({
+      actor,
+      integrationId: prepared.integrationId,
+    })).resolves.toEqual(first);
+    expect(await sql`
+      SELECT
+        (SELECT count(*)::integer FROM sessions) AS sessions,
+        (SELECT count(*)::integer FROM family_runtime_sessions) AS family_sessions,
+        (SELECT count(*)::integer FROM session_runtime_refs) AS runtime_refs,
+        (SELECT status FROM family_workflow_integrations
+          WHERE id = ${prepared.integrationId}) AS integration_status
+    `).toEqual([{
+      sessions: 1,
+      family_sessions: 1,
+      runtime_refs: 0,
+      integration_status: 'ready',
+    }]);
+  });
+
+  it('rolls back a Family Workflow root fault and rejects another Person', async () => {
+    const actor = await repository.resolveFamilyAccount(familyProjection());
+    const other = await repository.resolveFamilyAccount(familyProjection({
+      familyPersonRef: 'person:family-repository-two',
+      personDisplayName: '家庭成员二',
+      familyRole: 'adult',
+    }));
+    const selection = familyAgentProjection(actor);
+    const projected = await repository.projectFamilyAgentSelection(selection);
+    const prepared = await repository.prepareFamilyWorkflow({
+      actor,
+      workspaceId: projected.workspaceId,
+      agentBindingId: projected.agentBindingId,
+      principalUri: `ai://family-ai/person/${selection.scope.personRef}`,
+      sourceWork: {
+        schemaVersion: 'resource-ref/1.0',
+        system: 'family-ai',
+        kind: 'work',
+        id: 'work:family-root-fault',
+        uri: 'ai://family-ai/work/work:family-root-fault',
+      },
+      title: 'Family Work fault',
+      goal: 'Rollback',
+      summary: 'Rollback',
+      messageRefs: [],
+      assets: [],
+      sourceSequence: 1,
+      idempotencyKey: 'family-root-work-fault-1',
+    });
+    await expect(repository.createFamilyWorkflowRootSession({
+      actor: other,
+      integrationId: prepared.integrationId,
+    })).rejects.toBeInstanceOf(AuthorizationError);
+    const faulted = createPostgresControlPlaneRepository(databaseUrl, {
+      afterFamilyWorkflowRootWrite(step) {
+        if (step === 'family-session') throw new Error('injected Family root fault');
+      },
+    });
+    await expect(faulted.createFamilyWorkflowRootSession({
+      actor,
+      integrationId: prepared.integrationId,
+    })).rejects.toThrow('injected Family root fault');
+    await faulted.close();
+    expect(await sql`
+      SELECT
+        (SELECT count(*)::integer FROM sessions) AS sessions,
+        (SELECT status FROM family_workflow_integrations
+          WHERE id = ${prepared.integrationId}) AS integration_status
+    `).toEqual([{ sessions: 0, integration_status: 'prepared' }]);
+  });
+
+  async function prepareFamilyRunFixture(
+    suffix: string,
+    content = `  Family prompt ${suffix}  `,
+    commandId = randomUUID(),
+  ) {
+    const familyPersonRef = `person:family-run-${suffix}`;
+    const actor = await repository.resolveFamilyAccount(familyProjection({
+      familyPersonRef,
+      personDisplayName: `Family Run ${suffix}`,
+    }));
+    const root = await repository.prepareFamilyRootSession(familyAgentSelection(actor, {
+      commandId,
+      personRef: familyPersonRef,
+      agents: [{
+        agentRef: 'agent:family-beta',
+        displayName: 'Beta',
+        status: 'available',
+        capabilities: ['chat', 'canvas'],
+        system: false,
+        observedAt: '2026-08-29T01:00:00.000Z',
+      }],
+    }));
+    const prepareInput = {
+      actor,
+      commandId: randomUUID(),
+      idempotencyKey: `family-run:${suffix}`,
+      sessionId: root.sessionId,
+      content,
+    };
+    const prepared = await repository.prepareRun(prepareInput);
+    return { actor, root, prepared, prepareInput };
+  }
+
+  it('prepares and dispatches one stable Family invocation without a Runtime ref', async () => {
+    const fixture = await prepareFamilyRunFixture('prepare');
+    expect(fixture.prepared.runtime).toMatchObject({
+      binding: { runtimeKind: 'family-federation' },
+      externalSessionRef: null,
+      expectedHistoryDigest: null,
+    });
+    const replay = await repository.prepareRun({ ...fixture.prepareInput });
+    expect(replay).toEqual(fixture.prepared);
+
+    const requestedAt = '2026-08-29T02:00:00.000Z';
+    const facts = await repository.beginFamilyDispatch({
+      actor: fixture.actor,
+      runId: fixture.prepared.runId,
+      requestedAt,
+    });
+    expect(await repository.beginFamilyDispatch({
+      actor: fixture.actor,
+      runId: fixture.prepared.runId,
+      requestedAt,
+    })).toEqual({...facts,dispatchPermit:'observe'});
+    expect(await repository.getFamilyDispatchFacts({
+      actor: fixture.actor,
+      runId: fixture.prepared.runId,
+    })).toEqual((({dispatchPermit: _permit,...rest})=>rest)(facts));
+    expect(facts).toMatchObject({
+      runId: fixture.prepared.runId,
+      serviceRef: 'service:canvas',
+      product: 'canvas',
+      familyRef: 'family:family-repository',
+      personRef: 'person:family-run-prepare',
+      agentRef: 'agent:family-beta',
+      localSessionRef: `local-session:${fixture.root.sessionId}`,
+      requestedExternalSessionRef: null,
+      prompt: '  Family prompt prepare  ',
+      requestedAt,
+      uncertainUntil: '2026-08-29T02:02:35.000Z',
+    });
+    const canonicalRequest = JSON.stringify({
+      protocolVersion: 1,
+      invocationRef: facts.invocationRef,
+      correlationRef: facts.correlationRef,
+      serviceRef: facts.serviceRef,
+      product: facts.product,
+      familyRef: facts.familyRef,
+      personRef: facts.personRef,
+      agentRef: facts.agentRef,
+      localSessionRef: facts.localSessionRef,
+      prompt: facts.prompt,
+      timeoutMs: facts.timeoutMs,
+    });
+    expect(facts.requestSha256).toBe(
+      createHash('sha256').update(canonicalRequest, 'utf8').digest('hex'),
+    );
+    await expect(repository.beginFamilyDispatch({
+      actor: fixture.actor,
+      runId: fixture.prepared.runId,
+      requestedAt: '2026-08-29T02:00:01.000Z',
+    })).rejects.toMatchObject({ code: 'run_state_conflict' });
+
+    const rows = await sql<{
+      state: string;
+      requested_at: Date;
+      uncertain_until: Date;
+      actor_context_persisted: boolean;
+    }[]>`
+      SELECT invocation.state::text AS state, invocation.requested_at,
+        invocation.uncertain_until,
+        receipt.result_payload::text LIKE '%actorContextRef%' AS actor_context_persisted
+      FROM family_runtime_invocations invocation
+      JOIN command_receipts receipt ON receipt.result_id = invocation.run_id
+      WHERE invocation.run_id = ${fixture.prepared.runId}
+    `;
+    expect(rows[0]).toMatchObject({
+      state: 'dispatching',
+      actor_context_persisted: false,
+    });
+
+    const restarted = createPostgresControlPlaneRepository(databaseUrl);
+    try {
+      expect(await restarted.getFamilyDispatchFacts({
+        actor: fixture.actor,
+        runId: fixture.prepared.runId,
+      })).toEqual(facts);
+    } finally {
+      await restarted.close();
+    }
+  });
+
+  it('persists one Family raw prompt only in its authorized user Message', async () => {
+    const sentinel = '  FAMILY_RAW_PROMPT_SENTINEL_你好_\u{1F680}  ';
+    const fixture = await prepareFamilyRunFixture('privacy', sentinel);
+    const promptSha256 = createHash('sha256')
+      .update(JSON.stringify(sentinel), 'utf8')
+      .digest('hex');
+
+    const [persistence] = await sql<{
+      message_matches: number;
+      receipt_payload_matches: number;
+      receipt_result_matches: number;
+      run_matches: number;
+      event_matches: number;
+      invocation_matches: number;
+      prompt_sha256: string | null;
+      payload_canonical: string;
+      result_payload: unknown;
+    }[]>`
+      SELECT
+        (SELECT count(*)::integer FROM messages message
+          WHERE message.id = run.trigger_message_id
+            AND message.content::text LIKE ${`%${sentinel}%`}) AS message_matches,
+        (receipt.payload_canonical LIKE ${`%${sentinel}%`})::integer
+          AS receipt_payload_matches,
+        (receipt.result_payload::text LIKE ${`%${sentinel}%`})::integer
+          AS receipt_result_matches,
+        (to_jsonb(run)::text LIKE ${`%${sentinel}%`})::integer AS run_matches,
+        (SELECT count(*)::integer FROM run_events event
+          WHERE event.run_id = run.id
+            AND event.payload::text LIKE ${`%${sentinel}%`}) AS event_matches,
+        (to_jsonb(invocation)::text LIKE ${`%${sentinel}%`})::integer
+          AS invocation_matches,
+        receipt.payload_canonical::jsonb ->> 'promptSha256' AS prompt_sha256
+        , receipt.payload_canonical
+        , receipt.result_payload
+      FROM runs run
+      JOIN command_receipts receipt ON receipt.result_id = run.id
+      JOIN family_runtime_invocations invocation ON invocation.run_id = run.id
+      WHERE run.id = ${fixture.prepared.runId}
+    `;
+    expect(persistence).toEqual({
+      message_matches: 1,
+      receipt_payload_matches: 0,
+      receipt_result_matches: 0,
+      run_matches: 0,
+      event_matches: 0,
+      invocation_matches: 0,
+      prompt_sha256: promptSha256,
+      payload_canonical: JSON.stringify({
+        idempotencyKey: fixture.prepareInput.idempotencyKey,
+        promptSha256,
+        sessionId: fixture.prepareInput.sessionId,
+      }),
+      result_payload: {
+        familyRunResultVersion: 1,
+        commandReceiptId: fixture.prepared.commandReceiptId,
+        workflowId: fixture.prepared.workflowId,
+        sessionId: fixture.prepared.sessionId,
+        runId: fixture.prepared.runId,
+        messageId: fixture.prepared.prompt.canvasMessageId,
+      },
+    });
+
+    const concurrentReplay = await Promise.all([
+      repository.prepareRun({ ...fixture.prepareInput }),
+      repository.prepareRun({ ...fixture.prepareInput }),
+    ]);
+    expect(concurrentReplay).toEqual([fixture.prepared, fixture.prepared]);
+    await expect(repository.prepareRun({
+      ...fixture.prepareInput,
+      content: sentinel.trim(),
+    })).rejects.toBeInstanceOf(CommandPayloadConflictError);
+    expect(await sql`
+      SELECT count(*)::integer AS messages FROM messages
+      WHERE session_id = ${fixture.root.sessionId}
+    `).toEqual([{ messages: 1 }]);
+
+    for (const content of [
+      'before\0after',
+      `before${String.fromCharCode(0xd800)}after`,
+      `before${String.fromCharCode(0xdc00)}after`,
+    ]) {
+      await expect(repository.prepareRun({
+        ...fixture.prepareInput,
+        commandId: randomUUID(),
+        idempotencyKey: randomUUID(),
+        content,
+      })).rejects.toMatchObject({ code: 'run_state_conflict' });
+    }
+    expect(await sql`
+      SELECT
+        (SELECT count(*)::integer FROM messages
+          WHERE session_id = ${fixture.root.sessionId}) AS messages,
+        (SELECT count(*)::integer FROM command_receipts
+          WHERE result_id = ${fixture.prepared.runId}) AS receipts
+    `).toEqual([{ messages: 1, receipts: 1 }]);
+
+    await expect(sql.begin(async (tx) => {
+      await tx`UPDATE messages SET status = 'failed'
+        WHERE id = ${fixture.prepared.prompt.canvasMessageId}`;
+      await tx`SET CONSTRAINTS ALL IMMEDIATE`;
+    })).rejects.toMatchObject({ code: '23514' });
+    await expect(sql.begin(async (tx) => {
+      await tx`UPDATE messages SET content = ${JSON.stringify('tampered prompt')}::jsonb
+        WHERE id = ${fixture.prepared.prompt.canvasMessageId}`;
+      await tx`SET CONSTRAINTS ALL IMMEDIATE`;
+    })).rejects.toMatchObject({ code: '23514' });
+  });
+
+  it('keeps the same Family command and prompt isolated across two Accounts and Messages', async () => {
+    const commandId = randomUUID();
+    const prompt = '  same cross-account Family prompt  ';
+    const [first, second] = await Promise.all([
+      prepareFamilyRunFixture('account-one', prompt, commandId),
+      prepareFamilyRunFixture('account-two', prompt, commandId),
+    ]);
+    expect(first.actor.accountId).not.toBe(second.actor.accountId);
+    expect(first.prepared.prompt.canvasMessageId).not.toBe(
+      second.prepared.prompt.canvasMessageId,
+    );
+    const rows = await sql<{
+      accountId: string; messageId: string; promptSha256: string;
+    }[]>`
+      SELECT receipt.account_id AS "accountId",
+        invocation.prompt_message_id AS "messageId",
+        invocation.prompt_sha256 AS "promptSha256"
+      FROM family_runtime_invocations invocation
+      JOIN command_receipts receipt ON receipt.id = invocation.command_receipt_id
+      WHERE invocation.run_id IN (${first.prepared.runId}, ${second.prepared.runId})
+      ORDER BY receipt.account_id
+    `;
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map(({ accountId }) => accountId))).toEqual(
+      new Set([first.actor.accountId, second.actor.accountId]),
+    );
+    expect(new Set(rows.map(({ messageId }) => messageId)).size).toBe(2);
+    expect(new Set(rows.map(({ promptSha256 }) => promptSha256)).size).toBe(1);
+  });
+
+  it('keeps getFamilyDispatchFacts read-only for a prepared invocation', async () => {
+    const fixture = await prepareFamilyRunFixture('readonly');
+    await expect(repository.getFamilyDispatchFacts({
+      actor: fixture.actor,
+      runId: fixture.prepared.runId,
+    })).rejects.toMatchObject({ code: 'run_state_conflict' });
+    expect(await sql`
+      SELECT state::text, requested_at, uncertain_until
+      FROM family_runtime_invocations WHERE run_id = ${fixture.prepared.runId}
+    `).toEqual([{ state: 'prepared', requested_at: null, uncertain_until: null }]);
+  });
+
+  it('keeps generic restart reconciliation away from Family prepared Runs', async () => {
+    const family = await prepareFamilyRunFixture('restart-ignore');
+    const fake = await prepareRuntimeRun({
+      suffix: 'restart-generic',
+      attachRun: false,
+    });
+    expect(await repository.reconcileOrphanedRuns()).toBe(1);
+    expect(await sql`
+      SELECT id, status::text AS status FROM runs
+      WHERE id IN (${family.prepared.runId}, ${fake.prepared.runId})
+      ORDER BY id
+    `).toEqual([
+      { id: family.prepared.runId, status: 'queued' },
+      { id: fake.prepared.runId, status: 'reconciling' },
+    ].sort((left, right) => left.id.localeCompare(right.id)));
+  });
+
+  it('finalizes a live Family success atomically and binds external history once', async () => {
+    const fixture = await prepareFamilyRunFixture('success');
+    const facts = await repository.beginFamilyDispatch({
+      actor: fixture.actor,
+      runId: fixture.prepared.runId,
+      requestedAt: '2026-08-29T03:00:00.000Z',
+    });
+    const completion = {
+      invocationRef: facts.invocationRef,
+      correlationRef: facts.correlationRef,
+      product: 'canvas' as const,
+      familyRef: facts.familyRef,
+      personRef: facts.personRef,
+      agentRef: facts.agentRef,
+      localSessionRef: facts.localSessionRef,
+      status: 'succeeded' as const,
+      output: 'Family answer',
+      completedAt: '2026-08-29T03:00:02.000Z',
+      externalSessionRef: 'external-session:family-success',
+    };
+    expect(await repository.finalizeFamilyRun({
+      actor: fixture.actor,
+      runId: fixture.prepared.runId,
+      completion,
+    })).toEqual({ runId: fixture.prepared.runId, status: 'succeeded' });
+    expect(await repository.finalizeFamilyRun({
+      actor: fixture.actor,
+      runId: fixture.prepared.runId,
+      completion,
+    })).toEqual({ runId: fixture.prepared.runId, status: 'succeeded' });
+
+    const [state] = await sql<{
+      run_status: string;
+      runtime_session_external_ref: string | null;
+      expected_history_digest: string | null;
+      invocation_state: string;
+      family_state: string;
+      family_external_ref: string | null;
+      event_count: number;
+      assistant_count: number;
+      receipt_phase: string;
+      metadata: Record<string, unknown>;
+    }[]>`
+      SELECT run.status::text AS run_status, run.runtime_session_external_ref,
+        run.expected_history_digest, invocation.state::text AS invocation_state,
+        family_session.state::text AS family_state,
+        family_session.external_session_ref AS family_external_ref,
+        (SELECT count(*)::integer FROM run_events event
+          WHERE event.run_id = run.id AND event.event_type = 'run.completed') AS event_count,
+        (SELECT count(*)::integer FROM messages message
+          WHERE message.run_id = run.id AND message.role = 'assistant') AS assistant_count,
+        receipt.orchestration_phase AS receipt_phase,
+        runtime_ref.metadata
+      FROM runs run
+      JOIN family_runtime_invocations invocation ON invocation.run_id = run.id
+      JOIN family_runtime_sessions family_session ON family_session.session_id = run.session_id
+      JOIN session_runtime_refs runtime_ref ON runtime_ref.id = run.runtime_session_ref_id
+      JOIN command_receipts receipt ON receipt.result_id = run.id
+      WHERE run.id = ${fixture.prepared.runId}
+    `;
+    expect(state).toEqual({
+      run_status: 'succeeded',
+      runtime_session_external_ref: 'external-session:family-success',
+      expected_history_digest: null,
+      invocation_state: 'succeeded',
+      family_state: 'bound',
+      family_external_ref: 'external-session:family-success',
+      event_count: 1,
+      assistant_count: 1,
+      receipt_phase: 'attached',
+      metadata: { historyAuthority: 'external', localHistoryDigest: null },
+    });
+    const restarted = createPostgresControlPlaneRepository(databaseUrl);
+    try {
+      const replay = await restarted.prepareRun({ ...fixture.prepareInput });
+      expect(replay).toMatchObject({
+        commandReceiptId: fixture.prepared.commandReceiptId,
+        runId: fixture.prepared.runId,
+        prompt: { canvasMessageId: fixture.prepared.prompt.canvasMessageId },
+      });
+      expect(await sql`
+        SELECT count(*)::integer AS count FROM runs
+        WHERE session_id = ${fixture.root.sessionId}
+      `).toEqual([{ count: 1 }]);
+    } finally {
+      await restarted.close();
+    }
+    await expect(sql`
+      UPDATE runs SET runtime_session_external_ref = 'external-session:second'
+      WHERE id = ${fixture.prepared.runId}
+    `).rejects.toMatchObject({ code: '23514' });
+  });
+
+  it('reconciles Family recovery without inventing assistant output or automatic dispatch', async () => {
+    const success = await prepareFamilyRunFixture('recovered');
+    const successFacts = await repository.beginFamilyDispatch({
+      actor: success.actor,
+      runId: success.prepared.runId,
+      requestedAt: '2026-08-29T04:00:00.000Z',
+    });
+    expect(await repository.reconcileFamilyRun({
+      actor: success.actor,
+      runId: success.prepared.runId,
+      recovery: {
+        status: 'succeeded',
+        externalSessionRef: 'external-session:recovered',
+        completedAt: '2026-08-29T04:00:03.000Z',
+        outputAvailable: false,
+      },
+    })).toEqual({ runId: success.prepared.runId, state: 'result_unavailable' });
+    const recoveryReplay = await repository.prepareRun({ ...success.prepareInput });
+    expect(recoveryReplay).toMatchObject({
+      commandReceiptId: success.prepared.commandReceiptId,
+      runId: success.prepared.runId,
+      prompt: { canvasMessageId: success.prepared.prompt.canvasMessageId },
+    });
+
+    const failed = await prepareFamilyRunFixture('recovery-failed');
+    await repository.beginFamilyDispatch({
+      actor: failed.actor,
+      runId: failed.prepared.runId,
+      requestedAt: '2026-08-29T04:10:00.000Z',
+    });
+    expect(await repository.reconcileFamilyRun({
+      actor: failed.actor,
+      runId: failed.prepared.runId,
+      recovery: {
+        status: 'failed',
+        completedAt: '2026-08-29T04:10:03.000Z',
+        errorCode: 'AGENT_UNAVAILABLE',
+      },
+    })).toEqual({ runId: failed.prepared.runId, state: 'failed' });
+
+    const accepted = await prepareFamilyRunFixture('accepted');
+    await repository.beginFamilyDispatch({
+      actor: accepted.actor,
+      runId: accepted.prepared.runId,
+      requestedAt: '2026-08-29T04:20:00.000Z',
+    });
+    expect(await repository.reconcileFamilyRun({
+      actor: accepted.actor,
+      runId: accepted.prepared.runId,
+      recovery: {
+        status: 'accepted',
+        leaseExpiresAt: '2026-08-29T04:20:10.000Z',
+        retryAfter: 10,
+      },
+    })).toEqual({ runId: accepted.prepared.runId, state: 'reconciling' });
+
+    const beforeWindow = await prepareFamilyRunFixture('not-found-before-window');
+    await repository.beginFamilyDispatch({
+      actor: beforeWindow.actor,
+      runId: beforeWindow.prepared.runId,
+      requestedAt: new Date().toISOString(),
+    });
+    expect(await repository.reconcileFamilyRun({
+      actor: beforeWindow.actor,
+      runId: beforeWindow.prepared.runId,
+      recovery: {
+        status: 'not_found',
+        observedAt: new Date().toISOString(),
+      },
+    })).toEqual({ runId: beforeWindow.prepared.runId, state: 'reconciling' });
+
+    const noRecord = await prepareFamilyRunFixture('not-found-after-window');
+    await repository.beginFamilyDispatch({
+      actor: noRecord.actor,
+      runId: noRecord.prepared.runId,
+      requestedAt: new Date(Date.now() - 200_000).toISOString(),
+    });
+    expect(await repository.reconcileFamilyRun({
+      actor: noRecord.actor,
+      runId: noRecord.prepared.runId,
+      recovery: {
+        status: 'not_found',
+        observedAt: new Date().toISOString(),
+      },
+    })).toEqual({ runId: noRecord.prepared.runId, state: 'reconciling' });
+
+    const states = await sql<{
+      run_id: string;
+      status: string;
+      gap_count: number;
+      assistant_count: number;
+      digest: string | null;
+    }[]>`
+      SELECT run.id AS run_id, run.status::text AS status,
+        (SELECT count(*)::integer FROM session_transcript_gaps gap
+          WHERE gap.run_id = run.id) AS gap_count,
+        (SELECT count(*)::integer FROM messages message
+          WHERE message.run_id = run.id AND message.role = 'assistant') AS assistant_count,
+        run.expected_history_digest AS digest
+      FROM runs run
+      WHERE run.id IN (
+        ${success.prepared.runId}, ${failed.prepared.runId}, ${accepted.prepared.runId}
+      )
+      ORDER BY run.id
+    `;
+    expect(states.find((row) => row.run_id === success.prepared.runId)).toMatchObject({
+      status: 'result_unavailable', gap_count: 1, assistant_count: 0, digest: null,
+    });
+    expect(states.find((row) => row.run_id === failed.prepared.runId)).toMatchObject({
+      status: 'failed', gap_count: 0, assistant_count: 0,
+    });
+    expect(states.find((row) => row.run_id === accepted.prepared.runId)).toMatchObject({
+      status: 'reconciling', gap_count: 0, assistant_count: 0,
+    });
+    await expect(repository.loadSessionSnapshot({
+      actor: success.actor,
+      sessionId: success.root.sessionId,
+    })).resolves.toMatchObject({
+      familySession: true,
+      gaps: [{
+        kind: 'family_result_unavailable',
+        runId: success.prepared.runId,
+        createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      }],
+      familyRunState: null,
+    });
+    await expect(repository.loadSessionSnapshot({
+      actor: accepted.actor,
+      sessionId: accepted.root.sessionId,
+    })).resolves.toMatchObject({
+      familySession: true,
+      gaps: [],
+      familyRunState: {
+        kind: 'result_uncertain',
+        runId: accepted.prepared.runId,
+      },
+    });
+    await expect(repository.loadSessionSnapshot({
+      actor: beforeWindow.actor,
+      sessionId: beforeWindow.root.sessionId,
+    })).resolves.toMatchObject({
+      familyRunState: {
+        kind: 'result_uncertain',
+        runId: beforeWindow.prepared.runId,
+      },
+    });
+    await expect(repository.loadSessionSnapshot({
+      actor: noRecord.actor,
+      sessionId: noRecord.root.sessionId,
+    })).resolves.toMatchObject({
+      familyRunState: {
+        kind: 'retry_available',
+        runId: noRecord.prepared.runId,
+      },
+    });
+    await expect(repository.loadSessionSnapshot({
+      actor: accepted.actor,
+      sessionId: accepted.root.sessionId,
+    })).resolves.toMatchObject({
+      familyRunState: {
+        kind: 'result_uncertain',
+        runId: accepted.prepared.runId,
+      },
+    });
+    await expect(repository.loadSessionSnapshot({
+      actor: failed.actor,
+      sessionId: success.root.sessionId,
+    })).rejects.toBeInstanceOf(AuthorizationError);
+    expect(successFacts.invocationRef).toMatch(/^invocation:/);
+  });
+
+  it.each(['failed', 'cancelled', 'timed_out'] as const)(
+    'finalizes live Family %s once with one exact failed terminal event',
+    async (status) => {
+      const fixture = await prepareFamilyRunFixture(`live-${status}`);
+      const facts = await repository.beginFamilyDispatch({
+        actor: fixture.actor,
+        runId: fixture.prepared.runId,
+        requestedAt: '2026-08-29T04:40:00.000Z',
+      });
+      const completion = {
+        invocationRef: facts.invocationRef,
+        correlationRef: facts.correlationRef,
+        product: 'canvas' as const,
+        familyRef: facts.familyRef,
+        personRef: facts.personRef,
+        agentRef: facts.agentRef,
+        localSessionRef: facts.localSessionRef,
+        status,
+        output: '',
+        completedAt: '2026-08-29T04:40:02.000Z',
+        externalSessionRef: `external-session:live-${status}`,
+      };
+      expect(await repository.finalizeFamilyRun({
+        actor: fixture.actor, runId: fixture.prepared.runId, completion,
+      })).toEqual({ runId: fixture.prepared.runId, status: 'failed' });
+      expect(await repository.finalizeFamilyRun({
+        actor: fixture.actor, runId: fixture.prepared.runId, completion,
+      })).toEqual({ runId: fixture.prepared.runId, status: 'failed' });
+      expect(await sql`
+        SELECT run.status::text AS run_status, receipt.orchestration_phase,
+          invocation.state::text AS invocation_state,
+          (SELECT count(*)::integer FROM run_events event
+            WHERE event.run_id = run.id AND event.event_type = 'run.failed') AS events
+        FROM runs run
+        JOIN command_receipts receipt ON receipt.result_id = run.id
+        JOIN family_runtime_invocations invocation ON invocation.run_id = run.id
+        WHERE run.id = ${fixture.prepared.runId}
+      `).toEqual([{
+        run_status: 'failed',
+        orchestration_phase: 'terminal_failure',
+        invocation_state: 'failed',
+        events: 1,
+      }]);
+    },
+  );
+
+  it.each([
+    'runtime-ref',
+    'family-session',
+    'invocation',
+    'run',
+    'run-event',
+    'assistant-message',
+    'receipt',
+  ] as const)('rolls back every Family finalize write after injected %s failure', async (step) => {
+    const fixture = await prepareFamilyRunFixture(`rollback-${step}`);
+    const facts = await repository.beginFamilyDispatch({
+      actor: fixture.actor,
+      runId: fixture.prepared.runId,
+      requestedAt: '2026-08-29T05:00:00.000Z',
+    });
+    const faultRepository = createPostgresControlPlaneRepository(databaseUrl, {
+      afterFamilyFinalizeWrite: (writtenStep) => {
+        if (writtenStep === step) throw new Error(`injected-${step}`);
+      },
+    });
+    try {
+      await expect(faultRepository.finalizeFamilyRun({
+        actor: fixture.actor,
+        runId: fixture.prepared.runId,
+        completion: {
+          invocationRef: facts.invocationRef,
+          correlationRef: facts.correlationRef,
+          product: 'canvas',
+          familyRef: facts.familyRef,
+          personRef: facts.personRef,
+          agentRef: facts.agentRef,
+          localSessionRef: facts.localSessionRef,
+          status: 'succeeded',
+          output: 'must roll back',
+          completedAt: '2026-08-29T05:00:02.000Z',
+          externalSessionRef: `external-session:rollback-${step}`,
+        },
+      })).rejects.toThrow(`injected-${step}`);
+    } finally {
+      await faultRepository.close();
+    }
+    expect(await sql`
+      SELECT run.status::text AS run_status,
+        run.runtime_session_ref_id, run.runtime_session_external_ref,
+        invocation.state::text AS invocation_state,
+        family_session.state::text AS family_state,
+        family_session.external_session_ref,
+        (SELECT count(*)::integer FROM session_runtime_refs runtime_ref
+          WHERE runtime_ref.session_id = run.session_id) AS runtime_ref_count,
+        (SELECT count(*)::integer FROM run_events event
+          WHERE event.run_id = run.id) AS event_count,
+        (SELECT count(*)::integer FROM messages message
+          WHERE message.run_id = run.id AND message.role = 'assistant') AS assistant_count,
+        receipt.orchestration_phase AS receipt_phase
+      FROM runs run
+      JOIN family_runtime_invocations invocation ON invocation.run_id = run.id
+      JOIN family_runtime_sessions family_session ON family_session.session_id = run.session_id
+      JOIN command_receipts receipt ON receipt.result_id = run.id
+      WHERE run.id = ${fixture.prepared.runId}
+    `).toEqual([{
+      run_status: 'running',
+      runtime_session_ref_id: null,
+      runtime_session_external_ref: null,
+      invocation_state: 'dispatching',
+      family_state: 'unbound',
+      external_session_ref: null,
+      runtime_ref_count: 0,
+      event_count: 0,
+      assistant_count: 0,
+      receipt_phase: 'runtime_dispatched',
+    }]);
+  });
 
   async function prepareRuntimeRun(input: {
     suffix: string;
@@ -120,6 +1306,20 @@ describe('PostgresControlPlaneRepository', () => {
     }
     return { fixture, session, prepared, externalSessionRef, externalRunRef };
   }
+
+  it('denies Family private Run access despite workspace runner and Agent grants', async () => {
+    const { fixture, session, prepared } = await prepareRuntimeRun({ suffix: 'family-private' });
+    await sql`INSERT INTO family_workflow_links (family_ref, person_ref, source_work_uri, account_id, workflow_id, root_session_id, source_sequence, payload_canonical)
+      VALUES ('family:fixture', 'person:owner', 'ai://family-ai/work/work:private-run', ${fixture.accountId}, ${fixture.workflowId}, ${session.sessionId}, 0, '{}')`;
+    const accountId = '41414141-4141-4141-8141-414141414141';
+    await sql`INSERT INTO accounts (id, auth_subject, display_name) VALUES (${accountId}, 'fixture:foreign-runner', 'Foreign fixture')`;
+    await sql`INSERT INTO workspace_members (workspace_id, account_id, role) VALUES (${fixture.workspaceId}, ${accountId}, 'runner')`;
+    await sql`INSERT INTO agent_access_grants (id, agent_id, account_id, role, granted_by_account_id) VALUES ('42424242-4242-4242-8242-424242424242', ${fixture.agentId}, ${accountId}, 'use', ${fixture.accountId})`;
+    const actor = { accountId, authSubject: 'fixture:foreign-runner' };
+    await expect(repository.listRunEvents({ actor, runId: prepared.runId, after: 0 })).rejects.toThrow();
+    await expect(repository.getRunRuntimeContext({ actor, runId: prepared.runId })).rejects.toThrow();
+    expect((await repository.getRunRuntimeContext({ actor: fixture.actor, runId: prepared.runId })).runId).toBe(prepared.runId);
+  });
 
   async function loadRunReconciliationState(commandReceiptId: string) {
     return sql<{
@@ -328,6 +1528,181 @@ describe('PostgresControlPlaneRepository', () => {
       WHERE auth_subject = ${base.authSubject}
     `;
     expect(count?.count).toBe(1);
+  });
+
+  it('prepares and finalizes one idempotent Family Work Workflow', async () => {
+    const fixture = await bootstrapFixture();
+    const input = {
+      actor: fixture.actor,
+      workspaceId: fixture.workspaceId,
+      agentBindingId: fixture.agentBindingId,
+      principalUri: 'ai://family-ai/person/person:master',
+      sourceWork: {
+        schemaVersion: 'resource-ref/1.0' as const,
+        system: 'family-ai' as const,
+        kind: 'work',
+        id: 'work:lighting',
+        uri: 'ai://family-ai/work/work:lighting',
+      },
+      title: '照明工作',
+      goal: '完成照明方案',
+      summary: '当前已确认范围。',
+      messageRefs: [{
+        schemaVersion: 'resource-ref/1.0' as const,
+        system: 'family-ai' as const,
+        kind: 'message',
+        id: 'message:one',
+        uri: 'ai://family-ai/message/message:one',
+      }],
+      assets: [],
+      sourceSequence: 42,
+      idempotencyKey: 'family-work-lighting-42',
+    };
+
+    const first = await repository.prepareFamilyWorkflow(input);
+    const replay = await repository.prepareFamilyWorkflow({ ...input });
+    expect(replay).toEqual(first);
+    expect(first.status).toBe('prepared');
+
+    await expect(repository.prepareFamilyWorkflow({
+      ...input,
+      summary: 'different summary',
+    })).rejects.toThrow(/payload conflict/i);
+
+    const session = await repository.createRootSession({
+      actor: fixture.actor,
+      commandId: first.rootSessionCommandId,
+      workflowId: first.workflowId,
+      agentBindingId: fixture.agentBindingId,
+      title: '主会话',
+    });
+    const ready = await repository.completeFamilyWorkflow({
+      actor: fixture.actor,
+      integrationId: first.integrationId,
+      sessionId: session.sessionId,
+    });
+    expect(ready).toMatchObject({
+      workflowId: first.workflowId,
+      rootSessionId: session.sessionId,
+      status: 'ready',
+    });
+    await expect(repository.completeFamilyWorkflow({
+      actor: fixture.actor,
+      integrationId: first.integrationId,
+      sessionId: session.sessionId,
+    })).resolves.toEqual(ready);
+    await expect(repository.getFamilyWorkflowSource({
+      actor: fixture.actor,
+      sessionId: session.sessionId,
+    })).resolves.toMatchObject({
+      sourceWork: { uri: input.sourceWork.uri },
+      sourceSequence: 42,
+      goal: input.goal,
+      summary: input.summary,
+    });
+
+    const [stored] = await sql<{ projection: Record<string, unknown> }[]>`
+      SELECT source_projection AS projection
+      FROM family_workflow_integrations
+      WHERE id = ${first.integrationId}
+    `;
+    expect(stored?.projection).toMatchObject({
+      sourceWork: { uri: input.sourceWork.uri },
+      sourceSequence: 42,
+    });
+    expect(JSON.stringify(stored)).not.toContain('localPath');
+
+    await expect(repository.revokeFamilyWorkflow({
+      actor: fixture.actor,
+      principalUri: input.principalUri,
+      workflowId: first.workflowId,
+    })).resolves.toEqual({ workflowId: first.workflowId, status: 'revoked' });
+    await expect(repository.revokeFamilyWorkflow({
+      actor: fixture.actor,
+      principalUri: input.principalUri,
+      workflowId: first.workflowId,
+    })).resolves.toEqual({ workflowId: first.workflowId, status: 'revoked' });
+    await expect(repository.getFamilyWorkflowSource({
+      actor: fixture.actor,
+      sessionId: session.sessionId,
+    })).resolves.toBeNull();
+    await expect(repository.loadSessionTranscript({
+      actor: fixture.actor,
+      sessionId: session.sessionId,
+    })).rejects.toThrow(/unauthorized/i);
+  });
+
+  it('creates one authoritative Artifact only after a succeeded Run', async () => {
+    const { fixture, session, prepared } = await prepareRuntimeRun({
+      suffix: 'artifact-authority',
+    });
+    const input = {
+      actor: fixture.actor,
+      sessionId: session.sessionId,
+      runId: prepared.runId,
+      idempotencyKey: 'artifact-authority-v1',
+      fileName: '交付结论.md',
+      mediaType: 'text/markdown',
+      sensitivity: 'family-private',
+      content: '# 交付结论\n\n决定采用可审计闭环。',
+    };
+
+    await expect(repository.createSessionArtifact(input)).rejects.toThrow(
+      /requires a succeeded Run/i,
+    );
+    await repository.ingestRuntimeEvent({
+      actor: fixture.actor,
+      runId: prepared.runId,
+      event: {
+        runtimeEventKey: 'artifact-terminal',
+        eventType: 'run.completed',
+        payload: { status: 'succeeded' },
+        occurredAt: '2026-08-27T03:00:00.000Z',
+        terminal: { status: 'succeeded' },
+      },
+    });
+
+    const created = await repository.createSessionArtifact(input);
+    await expect(repository.createSessionArtifact({ ...input })).resolves.toEqual(created);
+    await expect(repository.createSessionArtifact({
+      ...input,
+      content: '不同内容',
+    })).rejects.toThrow(/payload conflict/i);
+    expect(created).toMatchObject({
+      artifact: {
+        system: 'super-canvas',
+        kind: 'artifact',
+      },
+      asset: {
+        fileName: input.fileName,
+        mediaType: input.mediaType,
+        sensitivity: input.sensitivity,
+        retrievalMode: 'capability',
+      },
+      sessionId: session.sessionId,
+      runId: prepared.runId,
+    });
+    expect(created.asset.sha256).toMatch(/^[a-f0-9]{64}$/);
+
+    const [evidence] = await sql<{
+      artifact_count: number;
+      event_count: number;
+      content: string;
+    }[]>`
+      SELECT
+        (SELECT count(*)::integer FROM canvas_artifacts
+          WHERE id = ${created.artifact.id}) AS artifact_count,
+        (SELECT count(*)::integer FROM domain_events
+          WHERE event_type = 'canvas.artifact.ready'
+            AND payload ->> 'artifactId' = ${created.artifact.id}) AS event_count,
+        (SELECT content FROM canvas_artifacts
+          WHERE id = ${created.artifact.id}) AS content
+    `;
+    expect(evidence).toEqual({
+      artifact_count: 1,
+      event_count: 1,
+      content: input.content,
+    });
   });
 
   it('rejects ambiguous default model keys and selects an explicit provider identity', async () => {
@@ -1558,7 +2933,10 @@ describe('PostgresControlPlaneRepository', () => {
       UPDATE messages SET content = ${sql.json({ text: 'e\u0301' })}
       WHERE id = ${messageIds[1]}
     `;
-    await expect(repository.prepareFork(forkInput)).rejects.toThrow(/payload conflict/i);
+    const [beforeReplay]=await sql`SELECT count(*)::int AS count FROM command_receipts WHERE workflow_id=${fixture.workflowId}`;
+    expect((await repository.prepareFork(forkInput)).transcriptPrefix).toEqual(fork.transcriptPrefix);
+    expect((await sql`SELECT count(*)::int AS count FROM command_receipts WHERE workflow_id=${fixture.workflowId}`)[0]!.count).toBe(beforeReplay!.count);
+    await expect(repository.prepareFork({...forkInput,command:{...forkInput.command,title:'Changed retry'}})).rejects.toThrow(/payload conflict/i);
   });
 
   it('rejects cross-workflow trunk, parent, and message lineage', async () => {
@@ -3064,7 +4442,7 @@ describe('PostgresControlPlaneRepository', () => {
     expect(await countState()).toEqual(before);
   });
 
-  it('maps Run unique-constraint races to stable domain errors', async () => {
+  it('serializes active Run admission and maps idempotency constraint races to stable domain errors', async () => {
     const fixture = await bootstrapFixture();
     const session = await repository.createRootSession({
       actor: fixture.actor,
@@ -3157,7 +4535,11 @@ describe('PostgresControlPlaneRepository', () => {
 
     const lockKey = 8_675_309;
     const lockSql = postgres(databaseUrl, { max: 1 });
+    const admissionSql = postgres(databaseUrl, { max: 1 });
+    const [admissionBackend] = await admissionSql<{pid:number}[]>`SELECT pg_backend_pid() AS pid`;
     await sql.unsafe(`
+      DROP TRIGGER IF EXISTS test_wait_before_run_message ON messages;
+      DROP FUNCTION IF EXISTS test_wait_before_run_message();
       CREATE FUNCTION test_wait_before_run_message()
       RETURNS trigger
       LANGUAGE plpgsql
@@ -3182,9 +4564,11 @@ describe('PostgresControlPlaneRepository', () => {
       idempotencyKey: string,
       content: string,
       createConflict: () => Promise<unknown>,
+      serializedAdmission = false,
     ) => {
       let released = false;
-      let pending: Promise<unknown> | null = null;
+      let pending: Promise<{prepared:Awaited<ReturnType<typeof repository.prepareRun>>|null;error:unknown}> | null = null;
+      let admissionConflict:Promise<unknown>|null=null;let admissionSettled=false;
       await lockSql`SELECT pg_advisory_lock(${lockKey})`;
       pending = repository.prepareRun({
         actor: fixture.actor,
@@ -3192,30 +4576,41 @@ describe('PostgresControlPlaneRepository', () => {
         idempotencyKey,
         sessionId: session.sessionId,
         content,
-      }).then(() => null, (reason: unknown) => reason);
+      }).then(prepared=>({prepared,error:null}), (reason: unknown) => ({prepared:null,error:reason}));
       try {
         let waitingForAdvisoryLock = false;
         for (let attempt = 0; attempt < 100; attempt += 1) {
           const [waiting] = await sql<{ found: boolean }[]>`
             SELECT EXISTS (
               SELECT 1 FROM pg_locks
-              WHERE locktype = 'advisory' AND granted = false
+              WHERE locktype = 'advisory' AND classid=0 AND objid=${lockKey} AND objsubid=1 AND granted = false
             ) AS found
           `;
           waitingForAdvisoryLock = waiting?.found ?? false;
           if (waitingForAdvisoryLock) break;
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
-        if (waitingForAdvisoryLock) await createConflict();
+        let waitingForAdmissionLock=false;
+        if(waitingForAdvisoryLock&&serializedAdmission){
+          // Direct failed->queued admission must now serialize behind the same
+          // Workflow/Session locks. Observe the wait before releasing the owned
+          // message barrier; awaiting admission first creates a JS wait cycle.
+          admissionConflict=createConflict().then(()=>{admissionSettled=true;return null;},(reason:unknown)=>{admissionSettled=true;return reason;});
+          for(let attempt=0;attempt<100;attempt++){
+            const [waiting]=await sql<{found:boolean}[]>`SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=${admissionBackend!.pid} AND granted=false) AS found`;
+            waitingForAdmissionLock=waiting?.found??false;if(waitingForAdmissionLock)break;
+            await new Promise(resolve=>setTimeout(resolve,10));
+          }
+          expect(admissionSettled).toBe(false);
+        }else if(waitingForAdvisoryLock)await createConflict();
         await lockSql`SELECT pg_advisory_unlock(${lockKey})`;
         released = true;
-        return {
-          error: await pending,
-          waitingForAdvisoryLock,
-        };
+        const result=await pending;
+        return {error:result.error,prepared:result.prepared,waitingForAdvisoryLock,waitingForAdmissionLock,conflictError:admissionConflict?await admissionConflict:null};
       } finally {
         if (!released) await lockSql`SELECT pg_advisory_unlock(${lockKey})`;
         await pending;
+        await admissionConflict;
       }
     };
     try {
@@ -3223,16 +4618,22 @@ describe('PostgresControlPlaneRepository', () => {
         '51515151-1010-4010-8010-101010101010',
         'active-run-fallback',
         'Force active Run fallback',
-        () => sql`UPDATE runs SET status = 'queued' WHERE id = ${dormantRunId}`,
+        () => admissionSql`UPDATE runs SET status = 'queued' WHERE id = ${dormantRunId}`,
+        true,
       );
 
       expect(activeRace.waitingForAdvisoryLock).toBe(true);
-      expect(activeRace.error).toMatchObject({
+      expect(activeRace.waitingForAdmissionLock).toBe(true);
+      expect(activeRace.error).toBeNull();expect(activeRace.prepared?.status).toBe('queued');
+      expect(activeRace.conflictError).toMatchObject({code:'23505',constraint_name:'runs_one_active_per_session'});
+      expect((await sql`SELECT status FROM runs WHERE id=${dormantRunId}`)[0]!.status).toBe('failed');
+      const typedConflict=await repository.prepareRun({actor:fixture.actor,sessionId:session.sessionId,commandId:'53535353-1010-4010-8010-101010101010',idempotencyKey:'after-serialized-admission',content:'Another Run must conflict'}).then(()=>null,(reason:unknown)=>reason);
+      expect(typedConflict).toMatchObject({
         name: 'ActiveRunConflictError',
         code: 'active_run_conflict',
         message: `Session ${session.sessionId} already has an active Run`,
       });
-      await sql`UPDATE runs SET status = 'failed' WHERE id = ${dormantRunId}`;
+      await sql`UPDATE runs SET status = 'failed' WHERE id = ${activeRace.prepared!.runId}`;
 
       const idempotencyRace = await forceConstraintRace(
         '52525252-1010-4010-8010-101010101010',
@@ -3253,6 +4654,7 @@ describe('PostgresControlPlaneRepository', () => {
       });
     } finally {
       await lockSql.end();
+      await admissionSql.end();
       await sql.unsafe(`
         DROP TRIGGER IF EXISTS test_wait_before_run_message ON messages;
         DROP FUNCTION IF EXISTS test_wait_before_run_message();
@@ -4672,7 +6074,7 @@ describe('PostgresControlPlaneRepository', () => {
       await repository.syncRuntimeSessionHistory({
         actor: fixture.actor,
         sessionId: session.sessionId,
-        externalSessionRef: runContext.externalSessionRef,
+        externalSessionRef: runContext.externalSessionRef!,
         historyDigest: 'must-not-overwrite-rotated-ref',
       });
     } catch (error) {

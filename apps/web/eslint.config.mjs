@@ -10,5 +10,7 @@ export default defineConfig([
     'out/**',
     'build/**',
     'next-env.d.ts',
+    // Verified byte-for-byte third-party MIT distribution; lint wrapper source instead.
+    'public/vendor/vendor-3d-force-graph-1.80.0.min.js',
   ]),
 ]);

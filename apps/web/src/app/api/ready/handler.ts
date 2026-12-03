@@ -1,11 +1,13 @@
+import { ProductionReadinessError } from '@/server/production-readiness';
+
 export interface ReadyHandlerDependencies {
-  checkDatabase(): Promise<void>;
+  checkReadiness(): Promise<void>;
 }
 
 function readyResponse(
   body:
-    | { status: 'ready'; database: 'ready' }
-    | { status: 'not-ready'; database: 'unavailable' },
+    | { status: 'ready'; database: 'ready'; federation: 'ready' }
+    | { status: 'not-ready'; database: 'ready' | 'unavailable'; federation: 'unavailable' },
   status: 200 | 503,
 ): Response {
   return new Response(JSON.stringify(body), {
@@ -18,18 +20,22 @@ function readyResponse(
 }
 
 export function makeReadyHandler({
-  checkDatabase,
+  checkReadiness,
 }: ReadyHandlerDependencies): () => Promise<Response> {
   return async () => {
     try {
-      await checkDatabase();
+      await checkReadiness();
       return readyResponse(
-        { status: 'ready', database: 'ready' },
+        { status: 'ready', database: 'ready', federation: 'ready' },
         200,
       );
-    } catch {
+    } catch (error) {
       return readyResponse(
-        { status: 'not-ready', database: 'unavailable' },
+        {
+          status: 'not-ready',
+          database: error instanceof ProductionReadinessError && error.component === 'federation' ? 'ready' : 'unavailable',
+          federation: 'unavailable',
+        },
         503,
       );
     }

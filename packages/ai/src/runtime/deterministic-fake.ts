@@ -1,3 +1,4 @@
+import {runtimeRestoreInputHash} from './contract';
 import { createHash } from 'node:crypto';
 
 import {
@@ -51,7 +52,10 @@ const fakeCapabilities: RuntimeCapabilities = {
   perSessionMcpPolicy: 'unsupported',
   clientIdempotency: 'unsupported',
   exactlyOneTerminalEvent: 'native',
+  snapshotExport: 'native',
+  sessionRelease: 'native',
   snapshotRestore: 'native',
+  sessionEnumeration: 'native',
   runtimeModelCatalog: 'native',
 };
 
@@ -66,6 +70,9 @@ interface FakeSession {
   context: CreateRuntimeSessionInput['context'];
   lineage?: NonNullable<RuntimeSessionRef['lineage']>;
   createdOrder: number;
+  restoreCommandId?:string;
+  restoreInputHash?:string;
+  checkpointHash?:string;
 }
 
 interface FakeRun {
@@ -88,7 +95,7 @@ interface FakeRun {
 
 interface UsedCommand {
   bindingKey: string;
-  operation: 'createSession' | 'forkSession' | 'startRun' | 'restoreSnapshot';
+  operation: 'createSession' | 'forkSession' | 'startRun' | 'restoreSnapshot' | 'releaseSession';
 }
 
 function clone<T>(value: T): T {
@@ -144,11 +151,14 @@ function isRuntimeTranscriptMessage(value: unknown): value is RuntimeTranscriptM
 }
 
 export class DeterministicFakeRuntime implements RuntimeAdapter {
+  constructor(private readonly testControls?:{beforeEvent?:(sessionId:string)=>Promise<void>}) {}
   private readonly sessions = new Map<string, FakeSession>();
   private readonly runs = new Map<string, FakeRun>();
   private readonly activeRunsBySession = new Map<string, string>();
   private readonly usedCommands = new Map<string, UsedCommand>();
   private nextSessionOrder = 1;
+  private readonly restoreReceipts = new Map<string,{hash:string;result:RuntimeSessionRef}>();
+  private readonly releaseReceipts = new Map<string,{hash:string;externalSessionRef:string}>();
 
   async describe(binding: RuntimeBindingContext): Promise<RuntimeDescriptor> {
     void binding;
@@ -265,7 +275,11 @@ export class DeterministicFakeRuntime implements RuntimeAdapter {
 
   async startRun(input: StartRuntimeRunInput): Promise<RuntimeRunRef> {
     this.validateModel(input.model);
-    const session = this.requireSession(input.binding, input.externalSessionRef);
+    if (input.externalSessionRef === null) {
+      throw notApplied('session_not_found', 'Runtime Session reference is required');
+    }
+    const externalSessionRef = input.externalSessionRef;
+    const session = this.requireSession(input.binding, externalSessionRef);
     this.assertCanvasSession(session, input.canvasSessionId);
 
     const runKey = this.runKey(input.binding, input.canvasRunId);
@@ -304,7 +318,7 @@ export class DeterministicFakeRuntime implements RuntimeAdapter {
       canvasRunId: input.canvasRunId,
       externalRunRef,
       canvasSessionId: input.canvasSessionId,
-      externalSessionRef: input.externalSessionRef,
+      externalSessionRef,
       sessionKey,
       acceptedAt,
       ledger: [],
@@ -348,6 +362,7 @@ export class DeterministicFakeRuntime implements RuntimeAdapter {
     }
 
     while (true) {
+      await this.testControls?.beforeEvent?.(run.canvasSessionId);
       this.assertRunOpen(run);
       if (nextIndex < run.ledger.length) {
         const event = clone(run.ledger[nextIndex]!);
@@ -362,6 +377,8 @@ export class DeterministicFakeRuntime implements RuntimeAdapter {
       this.applyEvent(run, event);
       run.ledger.push(ledgerEvent);
       run.productionCursor += 1;
+      nextIndex += 1;
+      yield clone(ledgerEvent);
     }
   }
 
@@ -456,18 +473,39 @@ export class DeterministicFakeRuntime implements RuntimeAdapter {
   }
 
   async restoreSnapshot(
-    input: CreateRuntimeSessionInput & { snapshot: RuntimeSnapshot },
+    input: CreateRuntimeSessionInput & { snapshot: RuntimeSnapshot;checkpointHash?:string },
   ): Promise<RuntimeSessionRef> {
+    const key=this.commandKey(input.binding,input.commandId);
+    let hash:string;try{hash=digestRuntimeTranscript([{canvasMessageId:input.canvasSessionId,role:'system',content:input}]);}catch{throw notApplied('protocol_error','Invalid lifecycle input');}
+    const previous=this.restoreReceipts.get(key);
+    if(previous){
+      if(previous.hash!==hash)throw notApplied('transcript_conflict','Restore command payload changed');
+      const live=this.requireSession(input.binding,previous.result.externalSessionRef);
+      this.assertCanvasSession(live,input.canvasSessionId);
+      return clone(previous.result);
+    }
     this.validateModel(input.model);
     this.ensureCommandAvailable(input.binding, input.commandId);
     this.ensureCanvasSessionAvailable(input.binding, input.canvasSessionId);
     const transcript = this.validateSnapshot(input.snapshot);
-    return this.createSessionAfterValidation(
-      input,
-      transcript,
-      undefined,
-      'restoreSnapshot',
-    );
+    const result=this.createSessionAfterValidation(input,transcript,undefined,'restoreSnapshot');
+    const session=this.requireSession(input.binding,result.externalSessionRef);session.restoreInputHash=runtimeRestoreInputHash(input);session.checkpointHash=input.checkpointHash;
+    const tagged=this.toSessionRef(session);this.restoreReceipts.set(key,{hash,result:clone(tagged)});
+    return tagged;
+  }
+
+  async releaseSession(input: LoadRuntimeSessionInput): Promise<{outcome:'released';externalSessionRef:string}> {
+    const key=this.commandKey(input.binding,input.commandId);
+    let hash:string;try{hash=digestRuntimeTranscript([{canvasMessageId:input.canvasSessionId,role:'system',content:input}]);}catch{throw notApplied('protocol_error','Invalid lifecycle input');}
+    const previous=this.releaseReceipts.get(key);
+    if(previous){if(previous.hash!==hash)throw notApplied('transcript_conflict','Release payload changed');return {outcome:'released',externalSessionRef:previous.externalSessionRef};}
+    this.ensureCommandAvailable(input.binding,input.commandId);
+    const session=this.requireSession(input.binding,input.externalSessionRef);this.assertCanvasSession(session,input.canvasSessionId);
+    if(this.activeRunsBySession.has(this.sessionKey(session)))throw notApplied('session_busy','Session has an active Run');
+    this.markCommand(input.binding,input.commandId,'releaseSession');
+    this.sessions.delete(input.externalSessionRef);
+    this.releaseReceipts.set(key,{hash,externalSessionRef:input.externalSessionRef});
+    return {outcome:'released',externalSessionRef:input.externalSessionRef};
   }
 
   async shutdown(input: {
@@ -487,7 +525,7 @@ export class DeterministicFakeRuntime implements RuntimeAdapter {
       if (session.bindingKey === bindingKey) this.sessions.delete(key);
     }
     for (const [key, command] of this.usedCommands) {
-      if (command.bindingKey === bindingKey) this.usedCommands.delete(key);
+      if (command.bindingKey === bindingKey && command.operation!=='releaseSession' && command.operation!=='restoreSnapshot') this.usedCommands.delete(key);
     }
   }
 
@@ -557,7 +595,7 @@ export class DeterministicFakeRuntime implements RuntimeAdapter {
     const externalSessionRef = externalResourceRef(
       'session',
       input.binding,
-      input.canvasSessionId,
+      operation==='restoreSnapshot'?JSON.stringify([input.canvasSessionId,'restore-v1',input.commandId]):input.canvasSessionId,
     );
     const storedTranscript = cloneRuntimeInput([...transcript]);
     const storedModel = cloneRuntimeInput(input.model);
@@ -577,6 +615,7 @@ export class DeterministicFakeRuntime implements RuntimeAdapter {
       context: storedContext,
       lineage: storedLineage,
       createdOrder: this.nextSessionOrder,
+      ...(operation==='restoreSnapshot'?{restoreCommandId:input.commandId}:{}),
     };
 
     this.nextSessionOrder += 1;
@@ -592,7 +631,7 @@ export class DeterministicFakeRuntime implements RuntimeAdapter {
       replayStatus: 'complete' as const,
       historyDigest: session.historyDigest,
       lineage: session.lineage,
-      metadata: { canvasSessionId: session.canvasSessionId },
+      metadata: { canvasSessionId: session.canvasSessionId,...(session.restoreCommandId?{restoreCommandId:session.restoreCommandId,restoreInputHash:session.restoreInputHash,...(session.checkpointHash?{checkpointHash:session.checkpointHash}:{})}:{}) },
     });
   }
 
@@ -692,6 +731,7 @@ export class DeterministicFakeRuntime implements RuntimeAdapter {
         ...base,
         ...identity(5),
         type: 'message.completed',
+        canvasMessageId: this.assistantMessageId(input.canvasRunId),
         role: 'assistant',
         content: 'fake fake ',
         externalMessageRef: `${externalRunRef}:message:1`,
@@ -704,6 +744,11 @@ export class DeterministicFakeRuntime implements RuntimeAdapter {
     ];
   }
 
+  private assistantMessageId(runId:string):string {
+    const hex=createHash('sha256').update(`canvas-fake-assistant:${runId}`).digest('hex');
+    return `${hex.slice(0,8)}-${hex.slice(8,12)}-4${hex.slice(13,16)}-8${hex.slice(17,20)}-${hex.slice(20,32)}`;
+  }
+
   private applyEvent(
     run: FakeRun,
     event: RuntimeEvent,
@@ -714,7 +759,7 @@ export class DeterministicFakeRuntime implements RuntimeAdapter {
         throw notApplied('session_not_found', 'Run Session was not found');
       }
       const assistant: RuntimeTranscriptMessage = {
-        canvasMessageId: `${run.canvasRunId}:assistant`,
+        canvasMessageId: event.canvasMessageId ?? this.assistantMessageId(run.canvasRunId),
         role: event.role,
         content: clone(event.content),
       };

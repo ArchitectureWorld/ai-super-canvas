@@ -1,4 +1,6 @@
 import { sql } from 'drizzle-orm';
+import type {PgTableExtraConfigValue} from 'drizzle-orm/pg-core';
+import {canvasProposals} from './outcomes';
 import {
   boolean,
   check,
@@ -14,7 +16,13 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 
-import { growthState, sessionEdgeKind, sessionStatus, workflowStatus } from './enums';
+import {
+  familyRuntimeSessionState,
+  growthState,
+  sessionEdgeKind,
+  sessionStatus,
+  workflowStatus,
+} from './enums';
 import {
   accounts,
   agentBindings,
@@ -34,6 +42,7 @@ export const workflows = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     title: text('title').notNull(),
+    aclVersion: integer('acl_version').notNull().default(1),
     status: workflowStatus('status').notNull().default('active'),
     currentTrunkRevisionId: uuid('current_trunk_revision_id'),
     createdByAccountId: uuid('created_by_account_id')
@@ -48,6 +57,24 @@ export const workflows = pgTable(
       table.updatedAt.desc(),
     ),
   ],
+);
+
+export const familyCanvasSpaces = pgTable(
+  'family_canvas_spaces',
+  {
+    accountId: uuid('account_id')
+      .primaryKey()
+      .references(() => accounts.id),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .unique()
+      .references(() => workspaces.id),
+    workflowId: uuid('workflow_id')
+      .notNull()
+      .unique()
+      .references(() => workflows.id),
+    ...timestampColumns(),
+  },
 );
 
 export const trunkRevisions = pgTable(
@@ -67,12 +94,10 @@ export const trunkRevisions = pgTable(
     createdFromProposalId: uuid('created_from_proposal_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [
+  (table):PgTableExtraConfigValue[] => [
     check('trunk_revisions_number_positive', sql`${table.revisionNumber} > 0`),
-    check(
-      'trunk_revisions_s1_proposal_null',
-      sql`${table.createdFromProposalId} IS NULL`,
-    ),
+    foreignKey({name:'trunk_revisions_proposal_workflow_fk',columns:[table.workflowId,table.createdFromProposalId],foreignColumns:[canvasProposals.workflowId,canvasProposals.id]}),
+    uniqueIndex('trunk_revisions_proposal_unique').on(table.createdFromProposalId).where(sql`${table.createdFromProposalId} IS NOT NULL`),
     unique('trunk_revisions_workflow_number_unique').on(
       table.workflowId,
       table.revisionNumber,
@@ -227,6 +252,7 @@ export const sessionRuntimeRefs = pgTable(
       table.agentBindingId,
       table.externalSessionRef,
     ),
+    uniqueIndex('session_runtime_external_ref_unique').on(table.externalSessionRef),
     unique('session_runtime_refs_session_binding_id_ref_unique').on(
       table.sessionId,
       table.agentBindingId,
@@ -242,6 +268,58 @@ export const sessionRuntimeRefs = pgTable(
       .on(table.sessionId)
       .where(sql`${table.isPrimary} = true AND ${table.status} = 'active'`),
     index('runtime_session_session_idx').on(table.sessionId, table.status),
+  ],
+);
+
+export const familyRuntimeSessions = pgTable(
+  'family_runtime_sessions',
+  {
+    sessionId: uuid('session_id')
+      .primaryKey()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    agentBindingId: uuid('agent_binding_id')
+      .notNull()
+      .references(() => agentBindings.id),
+    familyRef: text('family_ref').notNull(),
+    familyPersonRef: text('family_person_ref').notNull(),
+    familyAgentRef: text('family_agent_ref').notNull(),
+    localSessionRef: text('local_session_ref').notNull().unique(),
+    state: familyRuntimeSessionState('state').notNull().default('unbound'),
+    externalSessionRef: text('external_session_ref').unique(),
+    ...timestampColumns(),
+  },
+  (table) => [
+    unique('family_runtime_sessions_session_binding_unique').on(
+      table.sessionId,
+      table.agentBindingId,
+    ),
+    foreignKey({
+      name: 'family_runtime_sessions_session_binding_fk',
+      columns: [table.sessionId, table.agentBindingId],
+      foreignColumns: [sessions.id, sessions.agentBindingId],
+    }),
+    check(
+      'family_runtime_sessions_scope_check',
+      sql`${table.familyRef} ~ '^family:[a-z0-9][a-z0-9._:-]{1,126}$'
+        AND ${table.familyPersonRef} ~ '^person:[a-z0-9][a-z0-9._:-]{1,126}$'
+        AND ${table.familyAgentRef} ~ '^agent:[a-z0-9][a-z0-9._:-]{1,126}$'
+        AND ${table.localSessionRef} ~ '^local-session:[a-z0-9][a-z0-9._:-]{1,126}$'
+        AND (
+          ${table.externalSessionRef} IS NULL
+          OR ${table.externalSessionRef} ~ '^external-session:[a-z0-9][a-z0-9._:-]{1,126}$'
+        )`,
+    ),
+    check(
+      'family_runtime_sessions_state_check',
+      sql`(
+        ${table.state} = 'unbound' AND ${table.externalSessionRef} IS NULL
+      ) OR (
+        ${table.state} = 'bound' AND ${table.externalSessionRef} IS NOT NULL
+      )`,
+    ),
   ],
 );
 
