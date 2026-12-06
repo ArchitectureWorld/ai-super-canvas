@@ -1,6 +1,8 @@
 import {randomUUID} from 'node:crypto';
-export function createPostgresBinaryRepository({sql,authorizeCanvasSession,resolveTrustedCanvasRequest,authenticatePrivateWorker,completeViaCanvasRunLifecycle}) {
- if (![authorizeCanvasSession,resolveTrustedCanvasRequest,authenticatePrivateWorker,completeViaCanvasRunLifecycle].every(x=>typeof x==='function')) throw Error('Trusted Canvas bindings required');
+import {createPostgresBlenderAuthenticator} from './postgres-worker-auth.mjs';
+export function createPostgresBinaryRepository({sql,authorizeCanvasSession,resolveTrustedCanvasRequest,completeViaCanvasRunLifecycle}) {
+ if (![authorizeCanvasSession,resolveTrustedCanvasRequest,completeViaCanvasRunLifecycle].every(x=>typeof x==='function')) throw Error('Trusted Canvas bindings required');
+ const authenticatePrivateWorker=createPostgresBlenderAuthenticator({sql});
  return {authenticatePrivateWorker,resolveTrustedCanvasRequest,transaction:fn=>sql.begin(async tx=>{
   const epoch=(value)=>value instanceof Date?value.getTime():Date.parse(value);
   const selectRun=async(runId,lock)=>{
