@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import {createHash,randomUUID} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createBinaryEntrypoints} from './entrypoints.mjs';
+import {openFixture} from './fixture-store.mjs';
+const root=mkdtempSync(join(tmpdir(),'canvas-blender-')); let db;
+try{
+ const file=join(root,'worker.blend'), filename=join(root,'canvas.sqlite'), out=join(root,'download.blend');
+ const blender=process.env.BLENDER || 'blender';
+ const make=execFileSync(blender,['-b','--factory-startup','--python-expr',
+  `import bpy; bpy.ops.wm.read_factory_settings(use_empty=True); bpy.ops.mesh.primitive_cube_add(); bpy.ops.wm.save_as_mainfile(filepath=${JSON.stringify(file)}, compress=False)`]).toString();
+ assert.match(make,/Saved/);
+ const model=readFileSync(file), sha=createHash('sha256').update(model).digest('hex');
+ const runId=randomUUID(),attemptId=randomUUID(),sessionId=randomUUID();
+ const actor={accountId:randomUUID(),authSubject:randomUUID()}, scope=[actor.accountId,actor.authSubject,randomUUID(),randomUUID()];
+ const workerToken='w'.repeat(43), readerToken='r'.repeat(43);
+ let t=100;
+ const open=()=>openFixture({filename,actor,workerToken,readerToken});
+ let fixture=open();db=fixture.db;
+ db.prepare('INSERT INTO worker VALUES (?,1)').run('csadi-fixture');
+ db.prepare('INSERT INTO acl VALUES (?,?,?,?,?,1)').run(sessionId,...scope);
+ db.prepare('INSERT INTO run VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(runId,sessionId,...scope,'csadi-fixture',attemptId,'running',0,100);
+ let routes=createBinaryEntrypoints({repo:fixture.repo,clock:()=>t});
+ const post=(token=workerToken,headers={},id=attemptId,blob=model)=>routes.POST(new Request('https://canvas.invalid/worker/result',{method:'POST',body:blob,
+  headers:{authorization:'Bearer '+token,'content-type':'application/octet-stream','x-artifact-sha256':sha,...headers}}),{params:Promise.resolve({runId,attemptId:id})});
+ const get=(token=readerToken,id=sessionId)=>routes.GET(new Request('https://canvas.invalid/session/artifact',{headers:{authorization:'Bearer '+token}}),{params:Promise.resolve({sessionId:id,runId})});
+ assert.equal((await get()).status,404);
+ assert.equal((await post()).status,409);
+ t=99;
+ assert.equal((await post(readerToken)).status,403);
+ assert.equal((await post(workerToken,{},randomUUID())).status,404);
+ assert.equal((await post(workerToken,{'content-length':'10000001'})).status,413);
+ assert.equal((await post(workerToken,{'content-encoding':'gzip'})).status,415);
+ assert.equal((await post(workerToken,{'x-artifact-sha256':'0'.repeat(64)})).status,422);
+ db.exec(`CREATE TRIGGER rollback_after_write BEFORE INSERT ON event BEGIN SELECT RAISE(ABORT,'test event insertion failed'); END`);
+ await assert.rejects(post(),/test event insertion failed/);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM binary').get().n,0);
+ assert.equal(db.prepare('SELECT state FROM run').get().state,'running'); db.exec('DROP TRIGGER rollback_after_write');
+ assert.deepEqual((await Promise.all([post(),post()])).map(x=>x.status).sort(),[200,201]);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM event').get().n,1);
+ db.close(); fixture=open(); db=fixture.db; routes=createBinaryEntrypoints({repo:fixture.repo,clock:()=>t});
+ assert.equal((await get(workerToken)).status,404);
+ assert.equal((await get(readerToken,randomUUID())).status,404);
+ const received=await get(); assert.equal(received.status,200);assert.equal(received.headers.get('x-artifact-sha256'),sha);
+ const downloaded=Buffer.from(await received.arrayBuffer());assert.deepEqual(downloaded,model);writeFileSync(out,downloaded);
+ const check=execFileSync(blender,['-b',out,'--python-expr',"import bpy; o=bpy.context.scene.objects[0]; assert len(bpy.context.scene.objects)==1 and len(o.data.vertices)==8 and len(o.data.polygons)==6; print('MODEL_REOPEN_OK', bpy.app.version_string)"]).toString();
+ assert.match(check,/MODEL_REOPEN_OK/);
+ db.exec('UPDATE acl SET active=0');assert.equal((await get()).status,404);assert.equal((await post()).status,404);
+ console.log('PASS persistence, ACL revocation, rollback, concurrent replay and real Blender reopening', downloaded.length,sha,check.match(/MODEL_REOPEN_OK[^\n]*/)[0]);
+}finally{db?.close();rmSync(root,{recursive:true,force:true});}
