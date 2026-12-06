@@ -36,7 +36,12 @@ export function createPostgresBinaryRepository({sql,authorizeCanvasSession,resol
         VALUES (${artifactId},${run.id},${attemptId},${sha256},${sizeBytes},${bytes})`;
       // Must update exactly this leased run through the existing Canvas lifecycle and
       // append the event in the SAME transaction/session lock; error rolls back bytes.
-      const completed=await completeViaCanvasRunLifecycle(tx,{run,attemptId,artifactId,sha256,sizeBytes});
+      const artifactEvent={
+        aggregateType:'session', aggregateId:run.sessionId, runId:null,
+        eventType:'canvas.artifact.ready', eventVersion:1,
+        payload:{runId:run.id,artifactId,sha256,sizeBytes},
+      };
+      const completed=await completeViaCanvasRunLifecycle(tx,{run,attemptId,artifactId,sha256,sizeBytes,artifactEvent});
       if(completed?.status!=='succeeded'||completed.runId!==run.id)throw Error('Canvas binary completion lifecycle mismatch');
     }
   });
