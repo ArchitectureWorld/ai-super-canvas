@@ -1,6 +1,6 @@
 # ADR-0001：Canvas 控制面与可替换 Agent Runtime
 
-- 状态：Accepted
+- 状态：Accepted（画布域）。2026-12-13 按[工作台边界](../README.md)收窄事实源范围；不更改已有数据库或协议。
 - 日期：2026-07-15
 - 决策者：AI Super Canvas 产品负责人
 - 影响范围：领域模型、数据库、API、Agent 集成、Chat 块、模型和工具权限
@@ -18,7 +18,7 @@
 1. Canvas 的 Workflow、锚点、Session 图和 Artifact 必须独立于任何 Agent 框架长期存在。
 2. 每个账号的个人 Agent 需要长期人格和记忆，同时保证不同 Session 的即时上下文隔离。
 3. 产品必须能替换 Runtime，不能因 Hermes、Letta 或模型供应商变化迁移全部业务数据。
-4. 工具权限、审批、运行状态、费用和审计必须由产品控制面统一治理。
+4. 画布记录本域工具审批、运行状态、费用和审计，不能扩大上游授权或覆盖全局 Work 状态。
 5. 分枝必须从任意消息/文本锚点创建，父 Session 继续运行，来源可追溯。
 6. 研发资源应优先投入产品差异化，而不是重复开发通用 agent loop。
 
@@ -26,23 +26,23 @@
 
 采用“**Canvas Control Plane + RuntimeAdapter + 隔离 Runtime Worker**”架构。
 
-### Canvas 持有的事实源
+### Canvas 持有的画布域记录
 
-- Account、Workspace、成员关系和资源授权；
-- AgentIdentity、AgentBinding 和默认 Agent；
+- Account、Workspace、成员关系和本地资源访问限制；接入时 Account 是经核验的 Family 主体在画布中的映射，不是独立登录或全局授权源；
+- AgentIdentity、AgentBinding 及默认偏好；不重建 Family 代理人身份与全局分配；
 - Workflow、TrunkRevision、BranchAnchor、SessionNode 和 Session 边；
 - Session、SessionConfigRevision、Run、Message 和 RunEvent；
 - Artifact、Proposal、人工确认和 provenance；
 - ModelRegistry、ToolGrant、配额、审计和幂等键；
 - Canvas ID 与 Runtime external reference 的映射。
 
-Canvas 数据库中的规范化 Message/Event 是 UI 和审计事实源。Runtime 中的原生 transcript 用于执行恢复和对账，不反向定义产品对象。
+Canvas 数据库中的规范化 Message/Event 只解释画布会话与本域审计，不取代 Family 的全局 Chat / Work 或专项业务记录。Runtime 原生 transcript 用于执行恢复和对账。画布只保留所需引用和获准内容，不复制全局历史。
 
 ### Runtime 持有的执行职责
 
 - 模型调用和 agent loop；
 - Runtime 原生 Session/Run 状态；
-- profile 内长期 Agent 记忆；
+- profile 内运行所需的隔离上下文，不替代 ME-System 的长期知识权威；
 - 工具实现、MCP 接入和原生流式事件；
 - Runtime 快照、恢复信息和健康状态。
 
@@ -50,7 +50,7 @@ Runtime 不拥有 Workflow 拓扑、锚点、主干 revision、成员授权或 P
 
 ### 主线
 
-第一代实现采用 `HermesAcpRuntimeAdapter`。初期每个 `AgentBinding + Workspace execution scope` 使用独立 profile-scoped ACP Worker；同一隔离范围内的一个 Worker 承载该 Agent 的多个 Session。后续再演进为隔离进程池或容器池。
+第一代真实 Runtime 候选为 `HermesAcpRuntimeAdapter`；当前本地 Alpha 默认使用 `DeterministicFakeRuntime`。初期每个 `AgentBinding + Workspace execution scope` 使用独立 profile-scoped ACP Worker；同一隔离范围内的一个 Worker 承载该 Agent 的多个 Session。后续再演进为隔离进程池或容器池。
 
 Canvas 定义 `forkSession({ atMessageId, sourceRevisionId })` 语义。Runtime 只能复制完整历史时，Adapter 只有在能安全创建新 Runtime Session、精确导入经过校验的 transcript prefix/ContextRef，并通过 history digest 与 lineage 契约测试后，才能声明 `forkAtMessage = adapter`。否则必须返回 unsupported；不得静默改成 HEAD fork、空 Session 或结束父 Session。
 

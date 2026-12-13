@@ -4,6 +4,8 @@
 版本：1.0
 日期：2026-07-15
 
+> 2026-12-13：此契约只约束画布内 Runtime，不是 Family 的 Work 链接协议或全局授权层。Family 执行链接与 Provider 运行引用的区别见[交接](../../HANDOFF.md)。
+
 ## 1. 目的
 
 `RuntimeAdapter` 是 Canvas 控制面和 Hermes/Letta/LangGraph/未来原生 Runtime 之间唯一允许的执行边界。产品服务不得直接 import Hermes 内部模块、Letta SDK 对象或供应商事件类型。
@@ -18,7 +20,7 @@
 
 ## 2. TypeScript 契约
 
-以下代码是实施时的规范接口，不是伪代码：
+以下为设计基线。当前调用签名以[仓库 TypeScript 接口](../../packages/ai/src/runtime/contract.ts)为准；能力须由具体 Adapter 声明并经验证，不能从接口存在推断已实现：
 
 ```ts
 export type RuntimeKind =

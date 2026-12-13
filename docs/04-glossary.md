@@ -4,9 +4,13 @@
 
 ## AI 超级画板
 
-面向 AI 原生工作流的图谱式 / 有机式智能画布。
+AI Super Canvas：Family AI 统一工作台的项目画布与对象编辑层。仓库名为 `ai-super-canvas`；现有 Family 资源引用的系统标识仍为 `super-canvas`，不对线上协议做展示名替换。
 
 它不是传统绘图软件，也不是普通线性 Chat，而是用于承载对话、素材、文件、任务、结论和 Agent 协作的生长型空间。
+
+## Work 与 Workflow
+
+Family AI Gateway 管理全局 Chat 与 Work。Canvas `Workflow` 是项目内可编辑的主干与分支图；画布中的 Chat 块表示局部 `Session`，不复制全局 Chat。`Run`、外部执行、Harness 原生会话各自有身份，只通过引用关联。详见[双端接口核对](../HANDOFF.md)。
 
 ## 世界画布
 

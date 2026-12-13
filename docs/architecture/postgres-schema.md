@@ -4,6 +4,8 @@
 日期：2026-07-15
 数据库：PostgreSQL 18 + Drizzle ORM
 
+> 2026-12-13：本草图只定义画布域。账号与权限表不替代 Family AI Gateway，知识引用不替代 ME-System。现有数据库以[已提交迁移](../../packages/db/migrations)为准；跨仓集成不直连对方数据库。
+
 ## 1. 设计原则
 
 - Canvas UUID 是产品主键；Runtime ID 只保存为 external reference。

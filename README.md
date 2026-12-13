@@ -1,22 +1,26 @@
 # AI Super Canvas / AI 超级画板
 
-AI 超级画板是一个面向 AI 原生工作流的图谱式、有机式智能画布。它把线性 Chat 扩展为可分枝、可回流、可代谢、可重构的会话空间，并以一张统一画布承载创意、资产、任务、复盘和历史。
+AI Super Canvas 是 Family AI 统一工作台中的**项目画布与对象编辑层**，在独立仓库中演进。用户围绕同一项目展开语义分支，编辑对象、比较成果，再将确认的结论合入主干。科研是项目类型，不是另一套工作台。
 
-> **Prototype status:** The current browser UI is a **localStorage prototype**. Workspace state stays in that browser, the visible AI behavior is a deterministic demo, and the UI is not yet connected to PostgreSQL, external model providers, multi-user synchronization, or the control-plane persistence layer.
+Family AI Gateway owns identity, authorization, global Chat and Work. Canvas owns the editable graph, layout, semantic branches and links to runs. It does not duplicate global conversations, schedule devices or maintain a second knowledge base. See the [architecture boundaries](docs/architecture/README.md) and [integration handoff](HANDOFF.md).
 
-The repository also contains the database control plane and Runtime adapter contracts that are being hardened independently of the prototype UI. Do not treat the current screen as a production-ready or server-persisted application.
+| Entry | What is in this repository | What it does not prove |
+| --- | --- | --- |
+| [`/`](apps/web/src/app/page.tsx) | [Browser prototype](apps/web/src/components/workspace-prototype.tsx) with workspace and layout in localStorage | Server persistence, multi-user sync or live model execution |
+| [`/control-plane-test`](apps/web/src/app/control-plane-test/page.tsx) | Local Alpha using the [PostgreSQL repository and deterministic fake runtime](apps/web/src/server/control-plane.ts) for Sessions, Runs, transcript and events | A production identity bridge, real Harness execution or integration of the main canvas UI |
+| Family Work → Canvas | The [Family client](https://github.com/ArchitectureWorld/family-ai-platform/blob/54572e8c9f6823315212b3c78e63a349f684e1e0/apps/gateway/src/workExecutionLinks.ts) defines a workflow link; the matching receiver is absent from this revision's [Canvas route tree](apps/web/src/app/api) | An end-to-end link or a completed Work |
 
 ## Product direction
 
 The first product slice is **Feature 01: graph-based / organic conversation canvas**. Users can select text in the trunk, create an anchored branch, explore it independently, turn useful results into conclusion cards, and explicitly reintegrate those cards into a new trunk revision.
 
-The longer-term foundation includes AI image workflows, structured asset generation, presentation workflows, CAD agents, multi-agent orchestration, and durable project memory. Focus modes change emphasis inside the same canvas; they do not create separate workspaces.
+The longer-term foundation includes AI image workflows, structured asset generation, presentation workflows, CAD workflows, views of agent collaboration, and references to reviewed project knowledge. Focus modes change emphasis inside the same canvas; they do not create separate workspaces.
 
 At the highest product scale, AI Super Canvas becomes a **World Canvas**: a semantic-zoom graph of domains, project portals, capabilities, infrastructure, deliverables, and their typed relationships. It provides a continuous path from “everything I am building” into a specific project, Workflow, Session, and semantic object without copying each project’s source of truth.
 
 ## Architecture
 
-Each canvas Chat block is designed to become a persistent `SessionNode/Session`. A Workflow contains branchable Sessions, each execution is a distinct Run, and the control plane uses replaceable Runtime adapters.
+Each canvas Chat block is designed to project a persistent `Session` via a `SessionNode`. A `Workflow` contains branchable Sessions; `Run` records a Canvas-side attempt. Linking an existing Family Work does not launch a Run or create a new global conversation.
 
 - [Architecture index](docs/architecture/README.md)
 - [Control-plane and Runtime adapter ADR](docs/architecture/adr/0001-canvas-control-plane-and-runtime-adapters.md)
@@ -48,7 +52,7 @@ pnpm dev
 
 Review `.env` before starting services. At minimum, replace `POSTGRES_PASSWORD` with a long URL-safe random value. Provider keys such as `OPENAI_API_KEY` are optional for the current prototype and must never be committed.
 
-Open `http://127.0.0.1:3000` after the development server starts.
+Open `http://127.0.0.1:3000` for the browser prototype. The separate `/control-plane-test` path needs local auth and a migrated database; use synthetic test data only.
 
 ## Docker bootstrap
 
