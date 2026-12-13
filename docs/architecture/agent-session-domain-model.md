@@ -4,6 +4,8 @@
 版本：1.0
 日期：2026-07-15
 
+> 2026-12-13 范围澄清：所有者指画布域内记录的维护方。集成时全局身份、授权及 Chat / Work 归 Family AI Gateway，长期知识归 ME-System。见[架构边界](./README.md)。
+
 ## 1. 目标
 
 本模型把“登录账号拥有长期助理、一个 Workflow 中有多个 Chat Session、对话像植物一样分枝生长”转化为可持久化、可授权、可替换 Runtime 的产品语义。
@@ -24,12 +26,12 @@ Account ─owns/uses─> AgentIdentity ─binds─> Agent Runtime
 
 | 对象 | 定义 | 所有者 | 关键区别 |
 |---|---|---|---|
-| `Account` | 登录身份、资源所有权和权限主体 | Canvas | 不是 Agent；`defaultAgentId` 只是偏好 |
+| `Account` | 画布内资源主体；集成时映射已核验的 Family 身份 | Canvas | 不是 Agent；`defaultAgentId` 只是偏好 |
 | `Workspace` | 成员和资源授权边界 | Canvas | 可以包含多个 Workflow |
-| `AgentIdentity` | 长期人格、能力和记忆的产品身份 | Canvas | 不等于某个 Hermes 进程或模型 |
-| `AgentAccessGrant` | 账号对非自有 AgentIdentity 的显式使用或管理授权 | Canvas | 共享 Agent 的唯一授权依据；可撤销、可审计 |
+| `AgentIdentity` | 画布内 Agent 逻辑标识及其上下文引用 | Canvas | 不等于某个 Hermes 进程或模型 |
+| `AgentAccessGrant` | 账号对非自有 AgentIdentity 的显式使用或管理授权 | Canvas | 画布内共享 Agent 的必要条件，不替代上游授权；可撤销、可审计 |
 | `AgentBinding` | AgentIdentity 与具体 Runtime 资源的绑定 | Canvas | 保存 Runtime kind、external ref、隔离键和能力快照 |
-| `Workflow` | 一个目标下的权威主干和 Session 生长图 | Canvas | 不是 Runtime workflow，也不是单个 Session |
+| `Workflow` | 项目内可编辑的主干和 Session 生长图，不是 Family Work | Canvas | 不是 Runtime workflow，也不是单个 Session |
 | `TrunkRevision` | Workflow 当前权威上下文的不可变版本 | Canvas | Agent 无权直接覆盖 |
 | `BranchAnchor` | 分枝来源的词、句、消息、产物区域或 revision 选择器 | Canvas | 是来源证据，不是装饰性标签 |
 | `SessionNode` | Chat 块在 Workflow 图中的节点身份和生长状态 | Canvas | v1 与 Session 一一对应；Branch 是它的生长角色 |
@@ -40,7 +42,7 @@ Account ─owns/uses─> AgentIdentity ─binds─> Agent Runtime
 | `Run` | 一次发送、恢复、重试或执行 | Canvas + Runtime 映射 | 不是 Session，也不是一条纯文本消息 |
 | `RunEvent` | Run 的有序生命周期事件 | Canvas | append-only，支持重连、审计和 UI 重放 |
 | `Message` | 用户/Agent/系统在 Session 中的规范化内容 | Canvas | 工具审批和 Artifact 不是普通 Message |
-| `Artifact` | 文档、代码、图片、结论、任务等正式产物 | Canvas | 与聊天过程分离，保留 provenance |
+| `Artifact` | 文档、代码、图片、结论、任务等正式产物 | Canvas | 与聊天过程分离，保留 provenance；外部成果引用必须可定位版本 |
 | `Proposal` | Artifact 对主干或其它对象提出的变更 | Canvas | 必须人工确认并做 revision 冲突检查 |
 | `ContextRef` | 允许注入 Run 的上下文引用或派生摘要 | Canvas | 不等于复制 Agent 私有长期记忆 |
 | `ToolGrant` | 对工具调用的允许、拒绝或需审批规则 | Canvas | 与 Runtime 原生权限取交集 |
@@ -304,7 +306,7 @@ Run 显式覆盖
 
 每个 Run 保存解析后的实际 `provider/model/capabilities/runtimeKind` 快照。`.env` 只承载 provider secret、endpoint 和 bootstrap default，不直接决定某个历史 Run 使用了什么。
 
-有效工具权限是以下交集，并且 deny 优先：
+集成模式先验证 Family 主体、工作范围和有效授权。设备可用性不构成授权，画布内偏好不能放宽上游限制。本域有效工具权限是以下交集，并且 deny 优先：
 
 ```text
 Account 权限
@@ -337,7 +339,7 @@ Account 权限
 
 ## 10. 迁移当前原型
 
-当前 `WorkspaceState.version = 1` 的迁移映射：
+以下是 `WorkspaceState.version = 1` 的目标迁移映射，不表示首页已接入持久层：
 
 | 旧对象 | 新对象 |
 |---|---|

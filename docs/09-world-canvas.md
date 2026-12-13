@@ -19,7 +19,7 @@
 
 ## 2. 与统一工作台的关系
 
-世界画布不创建第二套工作台，也不把所有项目的数据复制进一个超大 Workspace。
+世界画布是 Family AI 统一工作台中「Canvas 项目」的最远视图，不取代全局 Chat、Work 或 ME 知识入口。它展示已授权项目、资源和成果的引用，不把所有项目的数据复制进一个超大 Workspace。
 
 更准确的结构是：
 
@@ -276,8 +276,8 @@ V0.1 不做：
 “ArchitectureWorld 开发全景关系图”可作为世界画布的种子样例。验收时应证明：
 
 - 中央能够表达整个开发世界；
-- 硬件系统、家庭 AI 系统、统一 AI 工作台、网站开发、独立应用、Skill 基础设施、专业流水线等可作为领域或项目群；
-- lighting-platform、AI Super Canvas、Agent Control Center、skill-hub 等可以成为独立门户或能力节点；
+- Family AI、Manager、Tool Hub、ME-System 和专业项目可以作为不同类型的节点；
+- 展示名与仓库或协议标识分离；例如 Tool Hub 的仓库仍为 `skill-hub`，不能用图上名称改写引用；
 - 项目之间的跨分支依赖仍然存在，而不是被强制压成一棵树；
 - 远景不会显示项目内部全部 Session；
 - 放大项目后可以连续进入真实项目空间；

@@ -1,25 +1,24 @@
-# Agent Session Graph 架构基线
+# AI Super Canvas · 项目画布与对象编辑层
 
-状态：**Accepted**
-生效日期：2026-07-15
-适用范围：AI Super Canvas 产品控制面、Agent Runtime 接入、Workflow/Session 图和后续 Chat 块实现。
+2026-12-13 更新跨系统边界。2026-07-15 Agent Session Graph 的局部领域决策继续适用。架构定位不是上线声明；当前两端源码与验收缺口见[交接](../../HANDOFF.md)。
 
-> `Accepted` 只表示架构决策已成为文档基线，不代表 S1 控制面、Hermes Adapter 或真实 SessionNode 等能力已经交付；实现状态必须由对应提交、自动化测试和运行证据证明。
+## 谁决定什么
 
-## 一句话决策
+| 问题 | 权威与边界 |
+| --- | --- |
+| 谁在做什么？ | Family AI Gateway 负责身份、入口绑定、全局 Chat / Work、授权与面向用户的状态。个人代理人理解目标、拆解和汇总；家庭共同事务由家庭管家处理。 |
+| 项目如何展开？ | AI Super Canvas 在 Family AI 统一工作台中承载项目、研究及对象编辑；科研是项目类型。Canvas 持有图、布局、语义锚点、分支、修订、提案和运行引用。独立仓库不等于第二套全局工作台。 |
+| 资源和执行由谁负责？ | Manager 管设备、能力版本、策略与资源匹配；Tool Hub 提供可复用的专项能力与软件集成，不调度。Harness 持有原生会话与执行凭据，专项程序持有业务对象及证据，Canvas 不改它们的内部库。 |
+| 结论在哪里生效？ | 授权用户确认 Proposal 后才能改画布主干。ME-System 对个人知识（ME-Who）和项目知识（ME-Brain）负责。画布只按授权引用证据或提交待审候选，不能把聊天、图边或已接受的提案直接变成知识事实。 |
 
-> AI Super Canvas 自研 Agent 控制面与植物式 Session 图；Hermes ACP 是第一代候选运行时，Letta 是独立备用候选，二者都必须通过同一契约；LangGraph 仅在复杂耐久工作流出现后作为专项执行器。
+## 项目内控制面
 
-这意味着：
+- 一个 `Workflow` 包括多个可分支的 `Session`。v1 的一个 `SessionNode` 投影一个 `Session`。图内 Chat 块不是 Family 主对话。
+- `Run` 表示一次本域运行尝试，既不是全局 Work，也不是外部执行回执。运行引用保留作用域和来源；禁止用原生会话 ID 充当画布主键。
+- 本地 Alpha 可独立运行。接入 Family 时，先在可信边界核验主体与授权，再检查画布资源权限。无映射、授权过期或撤销时拒绝，不退回测试账号。
+- RuntimeAdapter 隔离实现。Hermes ACP、Letta、LangGraph 的引入受能力验证约束，不预设任一实现已在生产接通。
 
-- 每个画布 Chat 块是一个 `SessionNode`，v1 与一个持久化 `Session` 一一对应；
-- 一个登录账号默认绑定一个长期个人 Agent，但领域模型允许多 Agent 和共享 Agent；
-- 一个 Workflow 包含多个 Session，Session 之间通过锚点和有向边形成生长图；
-- 每次发送、重试、恢复或工具执行都是独立 `Run`；
-- Canvas 持有账号、权限、Workflow、Session、Run、事件、产物和回流的事实源；
-- Hermes、Letta、LangGraph 不进入 Canvas 的核心数据库语义，只通过 `RuntimeAdapter` 接入。
-
-## 架构图
+## 架构图（画布域，非全局身份或调度拓扑）
 
 ```text
 Account / Workspace
@@ -38,7 +37,7 @@ Account / Workspace
 
 ## 权威文档顺序
 
-遇到概念或实施冲突时，按以下顺序裁决：
+跨系统归属以本页为准；已实现接口以当前类型、路由和迁移为准。画布内部设计按以下顺序阅读：
 
 1. [ADR-0001：Canvas 控制面与可替换 Runtime](./adr/0001-canvas-control-plane-and-runtime-adapters.md)
 2. [Agent-Session 领域模型](./agent-session-domain-model.md)
@@ -65,9 +64,7 @@ Account / Workspace
 
 ## 当前仓库与目标架构的距离
 
-当前原型仍是浏览器本地状态：`WorkspaceState` 只有主干、锚点、分支、消息、成果卡和事件；Chat 提交只追加 `BranchMessage`；`packages/ai` 只有模型目录和环境变量解析。它尚未实现 Account、Agent、Session、Run、Runtime、工具审批或服务器事件流。
-
-因此后续不得继续把“给 Chat 块增加更多按钮”当作 Agent 后台建设。实施顺序必须从领域契约、Runtime 契约和持久化控制面开始，再把真实 Session 投影回画布。
+首页仍只在浏览器本地保存画布；单独的 `/control-plane-test` 已有 PostgreSQL 持久化、SessionService、RunEventPump 与 DeterministicFakeRuntime。后者并不证明首页已迁移、真实模型已执行或多端已接入。Family 已有执行链接客户端，但此版本画布路由尚无对应接收端。
 
 世界画布同样不能建立在浏览器 localStorage 项目副本之上。只读种子原型可以先验证尺度和导航，但正式项目门户、关系、权限过滤和 Context Compiler 必须读取服务器事实源。
 

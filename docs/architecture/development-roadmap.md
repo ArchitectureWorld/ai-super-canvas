@@ -1,7 +1,7 @@
 # AI Super Canvas 主线与备用线发展路线
 
 状态：Canonical
-版本：2026-07-15
+版本：2026-07-15；2026-12-13 校正画布域边界与现状，历史验证数字不代表当前验收。
 适用范围：从当前本地画布原型发展为可替换 Runtime 的 Agent Session Graph 产品。
 
 ## 1. 北极星
@@ -31,7 +31,7 @@ Canvas Control Plane
   -> 完整 SessionNode Agent 体验
 ```
 
-主线研发资源优先级最高。Canvas 自己实现身份、权限、Workflow/Session 图、Run/Event、Artifact/Proposal、ModelRegistry 和 ToolGrant。
+Canvas 实现本域主体映射与访问检查、Workflow/Session 图、Run/Event、Artifact/Proposal、ModelRegistry 和 ToolGrant。统一工作台沿用 Family AI Gateway 身份、授权和全局 Chat / Work。真实 Runtime 是阶段目标，不是当前默认。
 
 ### B. 独立备用线
 
@@ -103,8 +103,7 @@ Golden Path：
 
 - 新增独立页面 `/control-plane-test`，页面直接调用服务器持久化
   Session、Run、transcript 和 RunEvent API；它不是旧 `/` 画布的入口或换皮。
-- 浏览器只在 localStorage 保存最后一个 Session ID，刷新后的消息、回复和
-  Run 事件全部从 PostgreSQL 重新读取。
+- 当前[验证页客户端](../../apps/web/src/app/control-plane-test/control-plane-test-client.tsx)还在 localStorage 保存 bootstrap / 创建命令标识和待重试 Run（含输入文本），不只保存最后一个 Session ID。已持久化的对话和事件从服务端读取。仅使用合成测试资料。
 - `DeterministicFakeRuntime` 重启后不会复用旧的外部 Session/Run 引用；旧
   Runtime 引用会明确显示为不可用，用户可以新建不同的 Session 并继续运行。
 - 本地生产镜像构建通过；Node 24 单元测试 `342/342`、隔离 PostgreSQL
@@ -114,7 +113,7 @@ Golden Path：
   `sha256:bd9409e8fbd6d29c3fe02464c2cfe575df1909e6b4241a71dbfdd33cd1cf7797`
   为基线，证明重启前后容器身份发生变化、镜像不变、旧历史可恢复、新
   Session ID 不同、新 Run 完成且再次刷新后仍可读取。
-- 当前部署仍严格限制在 `127.0.0.1:3000`。本页尚未覆盖 fork、取消和审批，
+- 当时验证的部署限制在 `127.0.0.1:3000`。本页尚未覆盖 fork、取消和审批，
   LAN/TLS 与真实 Hermes Runtime 恢复也仍是后续 gate；这些边界不能被本次
   FakeRuntime 验收冒充为完整 S1/S2 退出。
 
@@ -208,7 +207,7 @@ Golden Path：
 
 - LangGraph durable workflow adapter；
 - WorkflowVersion、Step、父 Run/Step Run；
-- MCP Tool Registry 与集中授权；
+- 对接 Tool Hub 的 MCP 能力定义，沿用 Family 授权并检查本域限制；
 - A2A remote agent delegation；
 - 多模态 Artifact、图像/文件区域 Anchor；
 - Agent/Workflow 模板市场。
@@ -258,9 +257,9 @@ Golden Path：
 
 原因：Session 和 AgentBinding 已经是每个 Chat 块的基础，而不是后期附加功能。复杂多 Agent 自动调度仍然延后；单 Agent 多 Session 控制面必须前置。
 
-## 7. 当前唯一执行入口
+## 7. 分开验收画布控制面与工作台集成
 
-S1 的可执行任务见：
+跨仓优先验证[已有 Family Work 打开和解除画布链接](../../HANDOFF.md)，不另造全局身份或派单系统。本仓控制面的 S1 计划见：
 
 [2026-07-15-agent-session-control-plane-foundation.md](../superpowers/plans/2026-07-15-agent-session-control-plane-foundation.md)
 
